@@ -52,6 +52,7 @@ The service may be unavailable, rate-limited, or incomplete. Private or never-ar
 - Outbound “Open on Reddit” links only when a direct item/permalink can be built and passes an HTTPS Reddit host allowlist
 - JSON and CSV export of the current filtered/sorted view (formula-injection guarded CSV)
 - Explicit empty vs failure messaging
+- Persistent dark/light mode (dark default; preference stored in localStorage)
 
 ## Development
 

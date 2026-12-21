@@ -453,9 +453,11 @@ $('searchForm').addEventListener('submit', (e) => {
 $('loadMore').addEventListener('click', () => search(false));
 document.querySelectorAll('.tab[data-kind]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.tab[data-kind]').forEach((x) =>
-      x.classList.toggle('active', x === btn)
-    );
+    document.querySelectorAll('.tab[data-kind]').forEach((x) => {
+      const on = x === btn;
+      x.classList.toggle('active', on);
+      x.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
     state.kind = btn.dataset.kind;
     render();
   });
@@ -474,6 +476,53 @@ if (initial) {
   $('username').value = initial;
   search(true);
 }
+
+
+// ---------------------------------------------------------------------------
+// Theme toggle (dark default; light optional; persist in localStorage)
+// ---------------------------------------------------------------------------
+const THEME_KEY = 'reddit-reader-theme';
+
+function readStoredTheme() {
+  try {
+    const s = localStorage.getItem(THEME_KEY);
+    if (s === 'light' || s === 'dark') return s;
+  } catch (_) {}
+  return 'dark';
+}
+
+function applyTheme(theme) {
+  const t = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', t);
+  try {
+    localStorage.setItem(THEME_KEY, t);
+  } catch (_) {}
+  const meta = document.getElementById('metaThemeColor');
+  if (meta) meta.setAttribute('content', t === 'light' ? '#f5f5f3' : '#121212');
+  const btn = $('themeToggle');
+  if (btn) {
+    const lightOn = t === 'light';
+    btn.setAttribute('aria-checked', lightOn ? 'true' : 'false');
+    btn.setAttribute(
+      'aria-label',
+      lightOn ? 'Switch to dark mode' : 'Switch to light mode'
+    );
+    btn.textContent = lightOn ? 'Dark mode' : 'Light mode';
+  }
+}
+
+function initTheme() {
+  applyTheme(readStoredTheme());
+  const btn = $('themeToggle');
+  if (btn) {
+    btn.addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+      applyTheme(cur === 'dark' ? 'light' : 'dark');
+    });
+  }
+}
+
+initTheme();
 
 // Expose for optional browser console debugging / integration tests
 export { state, createCard, el, search, mergedView, emptyStateMessage };

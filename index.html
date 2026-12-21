@@ -3,62 +3,83 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#101319">
+  <meta name="theme-color" content="#121212" id="metaThemeColor">
   <meta name="description" content="Browse publicly archived Reddit posts and comments by username.">
   <title>Reddit Reader</title>
+  <script>
+    /* Apply saved theme before paint to avoid flash. Default: dark. */
+    (function () {
+      var t = 'dark';
+      try {
+        var s = localStorage.getItem('reddit-reader-theme');
+        if (s === 'light' || s === 'dark') t = s;
+      } catch (e) {}
+      document.documentElement.setAttribute('data-theme', t);
+      var meta = document.getElementById('metaThemeColor');
+      if (meta) meta.setAttribute('content', t === 'light' ? '#f5f5f3' : '#121212');
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <div class="shell">
   <header class="top">
-    <div class="brand"><span class="mark">r</span> Reddit Reader</div>
-    <small>Public archive explorer</small>
+    <div class="brand">Reddit Reader</div>
+    <button type="button" id="themeToggle" class="theme-toggle" role="switch" aria-checked="false" aria-label="Switch to light mode">Light mode</button>
   </header>
+
   <main>
-    <div class="eyebrow">Reddit activity search</div>
-    <h1>Read beyond the profile page.</h1>
-    <p class="lead">Look up publicly archived posts and comments for a Reddit username. Results are deduplicated, filterable, and linked to their original Reddit threads when available.</p>
+    <h1 class="page-title">Search public Reddit archives</h1>
+    <p class="lead">Look up archived posts and comments by username. Results are filterable and linked to Reddit when available.</p>
+
     <form id="searchForm" class="search">
       <input id="username" autocomplete="off" spellcheck="false" aria-label="Reddit username or profile URL" placeholder="Username or reddit.com/user/username" required>
-      <button class="btn" id="searchBtn" type="submit">Search activity ↗</button>
+      <button class="btn" id="searchBtn" type="submit">Search</button>
     </form>
-    <p class="note">No Reddit login required. Searches run in this browser and query the public Arctic Shift archive.</p>
+    <p class="note">No Reddit login. Queries the public Arctic Shift archive from this browser.</p>
+
     <section id="profile" class="profile">
-      <h2 id="profileName"></h2>
-      <div class="quiet">Public archive results · not an official Reddit product</div>
-      <div class="stats">
-        <div class="stat"><strong id="postCount">0</strong> posts loaded</div>
-        <div class="stat"><strong id="commentCount">0</strong> comments loaded</div>
-        <div class="stat"><strong id="totalCount">0</strong> unique items</div>
+      <div class="profile-row">
+        <strong id="profileName"></strong>
+        <span class="profile-sep" aria-hidden="true">·</span>
+        <span><strong id="postCount">0</strong> posts</span>
+        <span class="profile-sep" aria-hidden="true">·</span>
+        <span><strong id="commentCount">0</strong> comments</span>
+        <span class="profile-sep" aria-hidden="true">·</span>
+        <span><strong id="totalCount">0</strong> unique</span>
       </div>
     </section>
+
     <div id="status" class="status" role="status" aria-live="polite"></div>
+
     <section id="toolbar" class="toolbar">
       <div class="tabs" role="tablist">
-        <button class="tab active" data-kind="all" type="button">All activity</button>
-        <button class="tab" data-kind="post" type="button">Posts</button>
-        <button class="tab" data-kind="comment" type="button">Comments</button>
+        <button class="tab active" data-kind="all" type="button" role="tab" aria-selected="true">All</button>
+        <button class="tab" data-kind="post" type="button" role="tab" aria-selected="false">Posts</button>
+        <button class="tab" data-kind="comment" type="button" role="tab" aria-selected="false">Comments</button>
       </div>
       <div class="filters">
-        <input id="filterText" type="search" placeholder="Filter loaded results…" aria-label="Filter results">
+        <input id="filterText" type="search" placeholder="Filter…" aria-label="Filter results">
         <select id="sort" aria-label="Sort results">
-          <option value="newest">Newest first</option>
-          <option value="oldest">Oldest first</option>
+          <option value="newest">Newest</option>
+          <option value="oldest">Oldest</option>
           <option value="score">Highest score</option>
         </select>
         <button type="button" class="btn secondary export-btn" id="exportJson" disabled>Export JSON</button>
         <button type="button" class="btn secondary export-btn" id="exportCsv" disabled>Export CSV</button>
       </div>
     </section>
+
     <section id="results" class="results"></section>
+
     <div id="loadRow" class="loadrow hidden">
       <button id="loadMore" class="btn secondary" type="button">Load older activity</button>
     </div>
-    <div class="warning">
-      <strong>Coverage is not complete.</strong> Only material available from public sources can be shown. Deleted, removed, private, or never-archived content may be missing. Results are not proof of identity or intent.
-    </div>
+
+    <p class="disclaimer">Archive coverage is incomplete. Deleted, private, or never-archived content may be missing. Results are not proof of identity or intent.</p>
   </main>
-  <footer class="footer">Independent community tool; not affiliated with Reddit. Public archive data may be incomplete or delayed. Please use responsibly and respect privacy.</footer>
+
+  <footer class="footer">Independent tool · not affiliated with Reddit · use responsibly</footer>
 </div>
 <script type="module" src="app.js"></script>
 </body>
