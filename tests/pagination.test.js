@@ -91,14 +91,16 @@ describe('multi-page pagination', () => {
     );
     assert.equal(stream.lastError, null);
     assert.equal(r.added, 1);
-    // Second apply of same id is duplicate
+    // A duplicate row with an older timestamp still advances the cursor.
     const r2 = applyPageToStream(
       stream,
       [{ id: 'ok1', created_utc: 5 }],
       'comment'
     );
     assert.equal(r2.added, 0);
-    assert.equal(stream.exhausted, true);
+    assert.equal(stream.cursor, 5);
+    assert.equal(stream.exhausted, false);
+    assert.equal(stream.stalled, false);
   });
 
   it('three successive pages stop when cursor would not advance', () => {
@@ -114,8 +116,10 @@ describe('multi-page pagination', () => {
       ],
       'post'
     );
-    assert.equal(stream.exhausted, true);
-    assert.equal(r.exhaustedNow, true);
+    assert.equal(stream.exhausted, false);
+    assert.equal(stream.stalled, true);
+    assert.equal(r.exhaustedNow, false);
+    assert.equal(r.stalled, true);
   });
   it('overlapping timestamps across three pages: exclusive cursor + dedupe', () => {
     const stream = createStream();
@@ -157,7 +161,7 @@ describe('multi-page pagination', () => {
     assert.equal(stream.items.length, 6);
     assert.equal(stream.exhausted, false);
 
-    // Duplicate boundary re-delivery should add 0 and exhaust
+    // Duplicate boundary re-delivery stalls; only an empty page proves exhaustion.
     r = applyPageToStream(
       stream,
       [
@@ -167,7 +171,8 @@ describe('multi-page pagination', () => {
       'post'
     );
     assert.equal(r.added, 0);
-    assert.equal(stream.exhausted, true);
+    assert.equal(stream.exhausted, false);
+    assert.equal(stream.stalled, true);
     assert.equal(stream.items.length, 6);
   });
 });

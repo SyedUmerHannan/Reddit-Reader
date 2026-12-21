@@ -304,15 +304,17 @@ describe('applyPageToStream / createStream', () => {
     assert.equal(s.firstLoaded, true);
   });
 
-  it('duplicate-only page marks exhausted', () => {
+  it('duplicate-only page with an older timestamp advances instead of exhausting', () => {
     const s = createStream();
     applyPageToStream(s, [{ id: 'x', created_utc: 50 }], 'post');
     const r = applyPageToStream(s, [{ id: 'x', created_utc: 40 }], 'post');
     assert.equal(r.added, 0);
-    assert.equal(s.exhausted, true);
+    assert.equal(s.cursor, 40);
+    assert.equal(s.exhausted, false);
+    assert.equal(s.stalled, false);
   });
 
-  it('non-advancing cursor marks exhausted (prevents infinite requests)', () => {
+  it('non-advancing cursor is marked stalled, not exhausted', () => {
     const s = createStream();
     applyPageToStream(s, [{ id: 'a', created_utc: 100 }], 'post');
     assert.equal(s.cursor, 100);
@@ -324,15 +326,18 @@ describe('applyPageToStream / createStream', () => {
       ],
       'post'
     );
-    assert.equal(s.exhausted, true);
-    assert.equal(r.exhaustedNow, true);
+    assert.equal(s.exhausted, false);
+    assert.equal(s.stalled, true);
+    assert.equal(r.stalled, true);
+    assert.equal(r.exhaustedNow, false);
   });
 
-  it('missing timestamps mark exhausted safely', () => {
+  it('missing timestamps are stalled safely, not treated as an empty archive', () => {
     const s = createStream();
     const r = applyPageToStream(s, [{ id: 'no-time' }], 'comment');
     assert.equal(r.added, 1);
-    assert.equal(s.exhausted, true);
+    assert.equal(s.exhausted, false);
+    assert.equal(s.stalled, true);
   });
 
   it('post stream does not affect comment stream', () => {

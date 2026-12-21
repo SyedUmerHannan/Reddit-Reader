@@ -51,6 +51,8 @@
     </section>
 
     <div id="status" class="status" role="status" aria-live="polite"></div>
+    <div id="retrievalProgress" class="retrieval-progress" aria-live="polite"></div>
+    <div id="archiveMetadata" class="archive-metadata" aria-live="polite"></div>
 
     <section id="toolbar" class="toolbar">
       <div class="tabs" role="tablist">
@@ -67,6 +69,8 @@
         </select>
         <button type="button" class="btn secondary export-btn" id="exportJson" disabled>Export JSON</button>
         <button type="button" class="btn secondary export-btn" id="exportCsv" disabled>Export CSV</button>
+        <button type="button" class="btn secondary export-btn" id="exportDiagnostics" disabled>Export diagnostics</button>
+        <button type="button" class="btn secondary export-btn" id="coverageCheck" disabled>Check archive coverage</button>
       </div>
     </section>
 
@@ -74,9 +78,12 @@
 
     <div id="loadRow" class="loadrow hidden">
       <button id="loadMore" class="btn secondary" type="button">Load older activity</button>
+      <button id="fullScan" class="btn" type="button">Load full available history</button>
+      <button id="cancelScan" class="btn secondary hidden" type="button">Cancel scan</button>
+      <button id="skipStalled" class="btn secondary hidden" type="button">Skip stalled timestamp</button>
     </div>
 
-    <p class="disclaimer">Archive coverage is incomplete. Deleted, private, or never-archived content may be missing. Results are not proof of identity or intent.</p>
+    <p class="disclaimer">Archive coverage is incomplete. Deleted, private, or never-archived content may be missing. Timestamp-only pagination can miss records sharing a boundary second. Results are not proof of identity or intent.</p>
   </main>
 
   <footer class="footer">Independent tool · not affiliated with Reddit · use responsibly</footer>

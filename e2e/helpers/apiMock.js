@@ -55,7 +55,8 @@ export async function installApiMock(page, handlers = {}) {
     const params = Object.fromEntries(url.searchParams.entries());
     const isPosts = url.pathname.includes('/posts/search');
     const isComments = url.pathname.includes('/comments/search');
-    const kind = isPosts ? 'posts' : isComments ? 'comments' : 'other';
+    const isUsers = url.pathname.includes('/users/search');
+    const kind = isPosts ? 'posts' : isComments ? 'comments' : isUsers ? 'users' : 'other';
 
     log.push({
       kind,
@@ -68,7 +69,9 @@ export async function installApiMock(page, handlers = {}) {
       ? handlers.posts
       : isComments
         ? handlers.comments
-        : null;
+        : isUsers
+          ? handlers.users || (() => ({ data: [] }))
+          : null;
 
     if (!handler) {
       await route.fulfill({

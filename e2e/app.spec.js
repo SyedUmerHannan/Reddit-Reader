@@ -34,8 +34,9 @@ async function search(page, username) {
   await page.fill('#username', username);
   await page.click('#searchBtn');
   await page.waitForFunction(() => {
-    const s = document.getElementById('status');
-    return s && s.textContent && !/Searching public archive/i.test(s.textContent);
+    const status = document.getElementById('status')?.textContent || '';
+    const searchButton = document.getElementById('searchBtn');
+    return status && !/Checking for a saved|Searching public archive|Loading archive data/i.test(status) && searchButton && !searchButton.disabled;
   });
 }
 
@@ -317,6 +318,23 @@ test.describe('Reddit Reader browser integration', () => {
     await expect(page.locator('#postCount')).toHaveText('6');
   });
 
+  test('full-history scan automatically paginates both streams', async ({ page }) => {
+    const mock = await installApiMock(page, {
+      posts: pageHandler(ALL_POSTS, 2),
+      comments: pageHandler(ALL_COMMENTS, 2),
+    });
+    await page.goto('/');
+    await search(page, 'fullscanuser');
+    await expect(page.locator('#postCount')).toHaveText('2');
+    await page.click('#fullScan');
+    await expect(page.locator('#postCount')).toHaveText('5', { timeout: 15000 });
+    await expect(page.locator('#commentCount')).toHaveText('4', { timeout: 15000 });
+    await expect(page.locator('#status')).toContainText(/Full scan reached empty archive pages/i, { timeout: 15000 });
+    expect(mock.requests('posts').length).toBeGreaterThan(2);
+    expect(mock.requests('comments').length).toBeGreaterThan(2);
+    expect(mock.requests('posts').every((r) => r.params.limit === 'auto')).toBeTruthy();
+  });
+
   test('filter and sort work; export JSON reflects filter', async ({ page }) => {
     await installApiMock(page, {
       posts: () => ({
@@ -421,8 +439,8 @@ test.describe('Reddit Reader browser integration', () => {
 
   test('HTTP 429 and invalid JSON produce error status, not empty success', async ({ page }) => {
     await installApiMock(page, {
-      posts: () => ({ status: 429, body: { error: 'rate' } }),
-      comments: () => ({ status: 429, body: { error: 'rate' } }),
+      posts: () => ({ status: 429, headers: { 'X-RateLimit-Reset': '0.01' }, body: { error: 'rate' } }),
+      comments: () => ({ status: 429, headers: { 'X-RateLimit-Reset': '0.01' }, body: { error: 'rate' } }),
     });
     await page.goto('/');
     await search(page, 'testuser');
