@@ -118,7 +118,20 @@ export async function installApiMock(page, handlers = {}) {
   };
 }
 
-/** Paginate by before: return items with created_utc < before (exclusive). */
+/**
+ * Mock pagination helper: returns items with created_utc < before (exclusive).
+ *
+ * Semantics sources (keep distinct):
+ * - Arctic Shift docs: `before` / `after` filter by post time; sort by created_utc.
+ *   No unique secondary cursor is documented.
+ * - Live probes (controlled, single-author): successive pages with
+ *   before=<oldest created_utc from previous page> returned no ID overlap and
+ *   all times strictly older → consistent with exclusive comparison in those runs.
+ * - This mock implements exclusive filtering for deterministic e2e only.
+ *   It does not prove the provider never returns boundary ties under load.
+ * - Same-second items can still be skipped at real page boundaries; dedupe
+ *   prevents double-display but cannot recover records the API never returns.
+ */
 export function filterBefore(items, before) {
   if (before == null || before === '') return items;
   const b = Number(before);
