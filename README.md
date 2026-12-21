@@ -1,74 +1,90 @@
-# Reddit Reader 2.0
+# Reddit Reader 3.0
 
-A static, browser-based reader for publicly archived Reddit posts and comments. The 2.0 retrieval engine adds automatic pagination, dense-date-window recovery, retry/backoff, resumable local checkpoints, and archive-coverage diagnostics while retaining the minimalist interface.
+A minimalist Reddit archive reader with one retrieval action: **Run full retrieval**. It uses independently bounded archive queries, merges records by Reddit ID, and saves progress locally as requests complete.
+
+## What the full run does
+
+1. **Profile discovery** — requests Arctic Shift's best-effort user index and discovers communities associated with the author.
+2. **Temporal sharding** — divides the available history into independent UTC-year windows instead of relying on one moving `before` cursor.
+3. **Bidirectional retrieval** — queries each window in ascending and descending order and reconciles the returned records by Reddit ID.
+4. **Adaptive subdivision** — splits dense date windows into smaller overlapping windows. At the minimum time resolution, it attempts subreddit-scoped queries where communities are known and records unresolved dense windows in diagnostics.
+5. **Subreddit fan-out** — uses the provider's interaction endpoint, including date-scoped discovery where a yearly count discrepancy or an unresolved query suggests a gap. Community fan-out is a supplement, not a proof of exhaustive community discovery.
+6. **Supplementary historical source** — attempts PullPush's `/topic` and `/comment` routes for dates through 2025-05-20. This is best-effort and may fail because of provider availability, CORS, rate limits, or source coverage.
+7. **Reconciliation and checkpoints** — merges duplicate IDs, keeps source/route provenance, and writes newly found or enriched records to IndexedDB.
+8. **Coverage diagnostics** — requests yearly activity aggregates. If a whole-range aggregate fails or times out, it retries with year-bounded aggregate queries; the live API returns year-boundary timestamps in UTC that the parser normalizes to the corresponding calendar year.
+9. **Diagnostics** — records yearly aggregate comparisons, request counts, source errors/warnings, discovered subreddits, and unresolved windows.
+
+## Important limitations
+
+- No archive provider is a complete record of all Reddit activity. Content that was not collected, was deleted before collection, or is no longer available cannot be recovered by this app.
+- Provider indexes and aggregate counts may be stale, and the app treats them as diagnostics rather than ground truth.
+- The API uses timestamp filters rather than a documented unique continuation token. Bidirectional queries and date sharding reduce dependence on one cursor but cannot guarantee recovery of a timestamp bucket that exceeds a provider's result cap.
+- A scan that finishes without unresolved windows means the configured retrieval routes completed. It does **not** prove the account's complete Reddit history was recovered.
+- PullPush is an optional historical source. If it cannot be reached from the browser, the Arctic Shift results are retained and the failure is shown in diagnostics.
+- The browser does not automatically download Reddit-wide monthly dumps. Bulk dump extraction is a separate offline workflow described below.
 
 ## Run locally
 
-Requires Node.js 20 or later for the included test/development commands. The application itself is static HTML/CSS/JavaScript and needs no build step or API key.
+Requirements: Node.js 20 or newer.
 
 ```bash
 npm install
 npm run serve
 ```
 
-Open `http://127.0.0.1:4173` (or the address printed by the server).
+Open the local URL printed by the server (normally `http://127.0.0.1:4173`). ES modules require HTTP rather than opening `index.html` directly.
 
-## Retrieval workflow
+## Use
 
-1. Enter a Reddit username or profile URL and select **Search**. The app loads the first available page of posts and comments independently.
-2. Select **Load full available history** to automatically page backwards through both streams. The button can pause/resume the scan; **Cancel scan** stops the current scan. Progress and page counts remain visible.
-3. The app saves records and pagination checkpoints in browser IndexedDB. Searching for the same account in the same browser restores the saved records and cursors so the scan can resume.
-4. Use **Check archive coverage** to compare retrieved records by month with Arctic Shift's monthly aggregation endpoint where its response format can be parsed.
-5. Use **Export diagnostics** to export page counts, duplicate counts, cursor state, recovery attempts, provider-index counts, and any detected coverage differences. JSON/CSV exports still export the current filtered/sorted view, not only the currently rendered screen.
+Enter a Reddit username or profile URL and press **Run full retrieval**. There is no quick/partial search mode or separate coverage button. The progress bar reports the active retrieval stage. The existing results remain available if the run is cancelled. Successful query windows are checkpointed so an interrupted run can resume in the same browser.
 
-The result list renders in batches of 200 to keep the interface responsive for large profiles. Select **Show next…** to render more records already retrieved. Counts and exports use all records in memory, not just the visible batch.
+Filtering, sorting, record tabs, JSON/CSV export, and diagnostics export are available after retrieval. The optional **Import bulk results** control imports output from the offline dump extractor; it is not a second online retrieval mode.
 
-## Retrieval implementation
+The app uses conservative request pacing. Do not repeatedly restart the same retrieval or open many copies of the app against the same provider.
 
-### API requests
+## Bulk archive extraction (Google Colab or local Python)
 
-The client uses the Arctic Shift public endpoints:
+Arctic Shift publishes monthly compressed Reddit dumps for large-scale processing. These files contain activity across Reddit and may be very large. Download only the months that you intend to process.
 
-- `/api/posts/search?author=<username>&limit=auto&sort=desc`
-- `/api/comments/search?author=<username>&limit=auto&sort=desc`
-- `/api/users/search?author=<username>&limit=1` for best-effort indexed profile totals
-- `/api/posts/search/aggregate?aggregate=created_utc&frequency=month&author=<username>`
-- `/api/comments/search/aggregate?aggregate=created_utc&frequency=month&author=<username>`
+### Obtain source files
 
-Only fields needed by the reader are requested. `limit=auto` lets Arctic Shift choose a response size based on server capacity (documented as 100–1,000 records). The code does not assume every response contains 1,000 rows.
+- User/subreddit download tool: https://arctic-shift.photon-reddit.com/download-tool
+- Official monthly dump links: https://github.com/ArthurHeitmann/arctic_shift/blob/master/download_links.md
+- Arctic Shift repository: https://github.com/ArthurHeitmann/arctic_shift
 
-### Pagination and date-window recovery
+### Local command
 
-- Posts and comments maintain separate `before` timestamp cursors and independent stream state.
-- Records are deduplicated using Reddit item IDs.
-- An empty page marks a stream exhausted. A duplicate-only page is **not** treated as exhaustion if its timestamp advances.
-- A non-advancing timestamp marks the stream as **stalled**, not complete.
-- A response containing 100 or more rows is treated as potentially capacity-limited. The observed timestamp span is queried again using overlapping `after`/`before` windows; dense windows are recursively split and merged by ID.
-- A narrow date-window recovery is also attempted at a stalled boundary. If a one-to-three-second leaf remains saturated, or the recursive request budget is reached, that limitation is recorded in diagnostics.
-- When the provider repeatedly returns a non-advancing cursor, the app can skip one timestamp second to continue to older material. This improves forward progress but can miss other items sharing that exact second; the app records each such skip and does not call it a complete retrieval.
+Install the decoder:
 
-### Retries and request pacing
+```bash
+python -m pip install zstandard
+```
 
-- HTTP 429 responses use `X-RateLimit-Reset`, `X-RateLimit-Reset-At`, or `Retry-After` when supplied.
-- Transient network and HTTP 5xx errors use bounded exponential backoff with jitter.
-- Requests have a 45-second timeout (60 seconds for monthly aggregation).
-- Full-history retrieval waits between requests and uses a bounded page count as a safety stop.
-- The app does not send a custom User-Agent from the browser.
+Run the extractor against a folder containing downloaded `.zst`, `.zst_blocks`, `.jsonl` or `.ndjson` files:
 
-### Checkpoints
+```bash
+python tools/bulk_extract.py \
+  --author CornBreadEarL84 \
+  --kind auto \
+  --input ./reddit-dumps \
+  --output ./reddit-reader-CornBreadEarL84-bulk.json \
+  --zip
+```
 
-IndexedDB stores records and stream metadata locally in the current browser profile. Data is not uploaded to a separate Reddit Reader server. Clearing browser site data can remove checkpoints. If IndexedDB is unavailable or quota is exhausted, the app continues in memory and warns that the session will not resume after the tab closes.
+`--kind auto` uses common `RS_`/`RS-` names for posts and `RC_`/`RC-` names for comments. If names do not identify the data type, use `--kind posts` or `--kind comments` for an individual file. Repeat `--input` to select multiple files. Optional `--after` and `--before` parameters accept epoch seconds or ISO dates.
 
-## Important limitations
+The extractor streams Zstandard decompression and newline-delimited JSON parsing. It does not unpack full compressed dumps first. It retains matched records in memory and creates an importable JSON output. Very large profiles can still require substantial Colab RAM because the final output is held as one JSON document.
 
-- Reddit Reader reads Arctic Shift's archive, not Reddit's complete account database. Deleted, private, removed, or never-archived activity may be absent.
-- Arctic Shift makes no uptime or performance guarantees. Query timeouts and rate limiting are provider-side possibilities.
-- The search API documents timestamp filters but no unique continuation token or secondary sort key. Multiple records can share a timestamp. Recursive windows reduce dense-window truncation, but they cannot guarantee recovery when a single timestamp bucket exceeds the provider's maximum response size.
-- The `/users/search` profile index is updated infrequently. Its post/comment totals and date metadata are useful comparison signals, not a definitive ground truth.
-- Monthly aggregation is also provider-side and can time out for very active users. A successful comparison estimates archive-side gaps; it does not measure Reddit-wide completeness.
-- A scan that reaches empty pages means the queried Arctic Shift result streams were exhausted at that point. It does **not** prove that every historical Reddit post or comment was archived.
+### Colab notebook
 
-For genuinely large-scale historical processing, Arctic Shift recommends using its monthly data dumps rather than making excessive API requests.
+Open `bulk_extract_colab.ipynb` in Google Colab. It mounts Drive, installs `zstandard`, writes the exact bundled extractor, and runs it against `MyDrive/RedditReader/dumps`. Download the relevant dump files first and put them in that folder. The notebook is a convenience wrapper; it does not fetch monthly dumps automatically.
+
+## Exports
+
+- **JSON** includes source and route provenance.
+- **CSV** includes a `sources` column.
+- **Diagnostics** includes provider metadata, yearly aggregate comparisons, source errors, request counts, checkpoints, and unresolved windows.
+- **Import bulk results** merges offline-extracted records using Reddit IDs.
 
 ## Tests
 
@@ -78,53 +94,21 @@ npm run test:e2e
 npm run test:all
 ```
 
-Playwright setup (once):
+Unit tests use mocked API responses and validate request construction, source parsing, adaptive subdivision, bidirectional collection, source failure isolation, deduplication, checkpoint resume, rendering helpers, and exports. Browser tests also use mocked APIs; they do not establish live-provider completeness.
 
-```bash
-npm install
-npx playwright install chromium
-```
-
-Unit tests cover username validation, API response normalization, request construction, retry/backoff, recursive date-window partitioning, stream pagination, cursor stalls, deduplication, export safety, and aggregate parsing. Browser tests mock the Arctic Shift endpoints; they verify UI behaviour but do not certify live provider completeness.
-
-## Project layout
+## Project structure
 
 ```text
 Reddit-Reader/
 ├── index.html
 ├── styles.css
-├── app.js                 # UI, automatic scan, persistence, diagnostics
-├── core.js                # pure validation, stream and export helpers
-├── archive-client.js      # API requests, retries, window recovery, aggregates
-├── storage.js             # IndexedDB checkpoints and records
-├── package.json
-├── package-lock.json
-├── playwright.config.js
-├── README.md
-├── scripts/
-│   └── static-server.mjs
-├── e2e/
-│   ├── app.spec.js
-│   ├── theme.spec.js
-│   └── helpers/apiMock.js
-└── tests/
-    ├── archive-client.test.js
-    ├── core.test.js
-    └── pagination.test.js
+├── app.js
+├── archive-client.js
+├── retrieval-engine.js
+├── core.js
+├── storage.js
+├── tools/bulk_extract.py
+├── bulk_extract_colab.ipynb
+├── tests/
+└── e2e/
 ```
-
-## Security
-
-- API content is rendered with DOM text nodes (`textContent`), not injected HTML.
-- Outbound URLs are validated against an HTTPS Reddit host allowlist.
-- CSV exports guard formula-like cells.
-- Browser storage contains only the data retrieved for the searched account and remains local to that browser profile.
-
-Not affiliated with Reddit or Arctic Shift.
-
-## Validation status for this package
-
-- **Unit tests:** 80 passed, 0 failed (`npm test`).
-- **Static checks:** JavaScript syntax checks passed; all 26 static DOM ID references in `app.js` resolve in `index.html`; the local server returned HTTP 200 for the HTML, CSS, and application modules.
-- **Browser end-to-end tests:** included but not executed in the build environment because Playwright dependencies could not be installed there.
-- **Live Arctic Shift benchmark:** not executed in the build environment because external DNS/network access to the provider was unavailable. Test against real profiles before treating retrieval completeness or performance as established.

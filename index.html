@@ -4,90 +4,69 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121212" id="metaThemeColor">
-  <meta name="description" content="Browse publicly archived Reddit posts and comments by username.">
+  <meta name="description" content="Retrieve and read archived Reddit posts and comments.">
   <title>Reddit Reader</title>
   <script>
-    /* Apply saved theme before paint to avoid flash. Default: dark. */
     (function () {
       var t = 'dark';
       try {
-        var s = localStorage.getItem('reddit-reader-theme');
-        if (s === 'light' || s === 'dark') t = s;
+        var saved = localStorage.getItem('reddit-reader-theme');
+        if (saved === 'light' || saved === 'dark') t = saved;
       } catch (e) {}
       document.documentElement.setAttribute('data-theme', t);
-      var meta = document.getElementById('metaThemeColor');
-      if (meta) meta.setAttribute('content', t === 'light' ? '#f5f5f3' : '#121212');
     })();
   </script>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<div class="shell">
-  <header class="top">
-    <div class="brand">Reddit Reader</div>
-    <button type="button" id="themeToggle" class="theme-toggle" role="switch" aria-checked="false" aria-label="Switch to light mode">Light mode</button>
-  </header>
+  <div class="shell">
+    <header class="top">
+      <div class="brand">Reddit Reader</div>
+      <button type="button" id="themeToggle" class="theme-toggle" role="switch" aria-checked="false" aria-label="Switch to light mode">Light mode</button>
+    </header>
 
-  <main>
-    <h1 class="page-title">Search public Reddit archives</h1>
-    <p class="lead">Look up archived posts and comments by username. Results are filterable and linked to Reddit when available.</p>
+    <main>
+      <form id="searchForm" class="search">
+        <input id="username" autocomplete="off" spellcheck="false" aria-label="Reddit username or profile URL" placeholder="Reddit username or profile URL" required>
+        <button class="btn" id="runBtn" type="submit">Run full retrieval</button>
+      </form>
 
-    <form id="searchForm" class="search">
-      <input id="username" autocomplete="off" spellcheck="false" aria-label="Reddit username or profile URL" placeholder="Username or reddit.com/user/username" required>
-      <button class="btn" id="searchBtn" type="submit">Search</button>
-    </form>
-    <p class="note">No Reddit login. Queries the public Arctic Shift archive from this browser.</p>
+      <div id="status" class="status" role="status" aria-live="polite"></div>
+      <section id="progressWrap" class="progress-wrap hidden" aria-live="polite">
+        <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
+        <div id="progressLabel" class="progress-label"></div>
+      </section>
 
-    <section id="profile" class="profile">
-      <div class="profile-row">
+      <section id="profile" class="profile hidden">
         <strong id="profileName"></strong>
-        <span class="profile-sep" aria-hidden="true">·</span>
-        <span><strong id="postCount">0</strong> posts</span>
-        <span class="profile-sep" aria-hidden="true">·</span>
-        <span><strong id="commentCount">0</strong> comments</span>
-        <span class="profile-sep" aria-hidden="true">·</span>
-        <span><strong id="totalCount">0</strong> unique</span>
-      </div>
-    </section>
+      </section>
 
-    <div id="status" class="status" role="status" aria-live="polite"></div>
-    <div id="retrievalProgress" class="retrieval-progress" aria-live="polite"></div>
-    <div id="archiveMetadata" class="archive-metadata" aria-live="polite"></div>
+      <section id="toolbar" class="toolbar hidden">
+        <div class="tabs" role="tablist" aria-label="Record type">
+          <button class="tab active" data-kind="all" type="button" role="tab" aria-selected="true">All</button>
+          <button class="tab" data-kind="post" type="button" role="tab" aria-selected="false">Posts</button>
+          <button class="tab" data-kind="comment" type="button" role="tab" aria-selected="false">Comments</button>
+        </div>
+        <div class="filters">
+          <input id="filterText" type="search" placeholder="Filter records" aria-label="Filter records">
+          <select id="sort" aria-label="Sort records">
+            <option value="newest">Newest</option>
+            <option value="oldest">Oldest</option>
+            <option value="score">Highest score</option>
+          </select>
+          <button type="button" class="btn secondary export-btn" id="exportJson" disabled>Export JSON</button>
+          <button type="button" class="btn secondary export-btn" id="exportCsv" disabled>Export CSV</button>
+          <button type="button" class="btn secondary export-btn" id="exportDiagnostics" disabled>Diagnostics</button>
+          <button type="button" class="btn secondary export-btn" id="importBulk" disabled>Import bulk results</button>
+          <input id="bulkFile" type="file" accept=".json,application/json" hidden>
+        </div>
+      </section>
 
-    <section id="toolbar" class="toolbar">
-      <div class="tabs" role="tablist">
-        <button class="tab active" data-kind="all" type="button" role="tab" aria-selected="true">All</button>
-        <button class="tab" data-kind="post" type="button" role="tab" aria-selected="false">Posts</button>
-        <button class="tab" data-kind="comment" type="button" role="tab" aria-selected="false">Comments</button>
-      </div>
-      <div class="filters">
-        <input id="filterText" type="search" placeholder="Filter…" aria-label="Filter results">
-        <select id="sort" aria-label="Sort results">
-          <option value="newest">Newest</option>
-          <option value="oldest">Oldest</option>
-          <option value="score">Highest score</option>
-        </select>
-        <button type="button" class="btn secondary export-btn" id="exportJson" disabled>Export JSON</button>
-        <button type="button" class="btn secondary export-btn" id="exportCsv" disabled>Export CSV</button>
-        <button type="button" class="btn secondary export-btn" id="exportDiagnostics" disabled>Export diagnostics</button>
-        <button type="button" class="btn secondary export-btn" id="coverageCheck" disabled>Check archive coverage</button>
-      </div>
-    </section>
+      <section id="results" class="results"></section>
+      <button id="cancelBtn" class="btn secondary cancel-btn hidden" type="button">Cancel retrieval</button>
+    </main>
+  </div>
 
-    <section id="results" class="results"></section>
-
-    <div id="loadRow" class="loadrow hidden">
-      <button id="loadMore" class="btn secondary" type="button">Load older activity</button>
-      <button id="fullScan" class="btn" type="button">Load full available history</button>
-      <button id="cancelScan" class="btn secondary hidden" type="button">Cancel scan</button>
-      <button id="skipStalled" class="btn secondary hidden" type="button">Skip stalled timestamp</button>
-    </div>
-
-    <p class="disclaimer">Archive coverage is incomplete. Deleted, private, or never-archived content may be missing. Timestamp-only pagination can miss records sharing a boundary second. Results are not proof of identity or intent.</p>
-  </main>
-
-  <footer class="footer">Independent tool · not affiliated with Reddit · use responsibly</footer>
-</div>
-<script type="module" src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

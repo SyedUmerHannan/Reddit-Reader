@@ -208,13 +208,13 @@ function buildJsonExport(records, username, viewKind) {
     records: records.map((x) => { const { __kind, ...rest } = x; return { type: __kind || null, ...rest }; }) };
 }
 function buildCsvExport(records) {
-  const headers = ['type','id','author','subreddit','title','body','created_utc','score','permalink','url'];
+  const headers = ['type','id','author','subreddit','title','body','created_utc','score','permalink','url','sources'];
   const lines = [headers.join(',')];
   for (const x of records) {
     const kind = x.__kind || '';
     const body = kind === 'post' ? (x.selftext != null ? String(x.selftext) : '') : (x.body != null ? String(x.body) : '');
     const title = kind === 'post' && x.title != null ? String(x.title) : '';
-    lines.push([kind, x.id, x.author, x.subreddit, title, body, x.created_utc != null ? x.created_utc : x.created, x.score, x.permalink, x.url].map(csvEscape).join(','));
+    lines.push([kind, x.id, x.author, x.subreddit, title, body, x.created_utc != null ? x.created_utc : x.created, x.score, x.permalink, x.url, (x.__sources || []).join('; ')].map(csvEscape).join(','));
   }
   return lines.join('\r\n') + '\r\n';
 }

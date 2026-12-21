@@ -1,6 +1,6 @@
 /** IndexedDB persistence for resumable profile scans. */
 
-const DB_NAME = 'reddit-reader-v2';
+const DB_NAME = 'reddit-reader-v3';
 const DB_VERSION = 1;
 let dbPromise;
 

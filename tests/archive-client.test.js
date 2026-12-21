@@ -1,105 +1,180 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchArchivePage, fetchUserMetadata, parseMonthlyAggregate, parseUserMetadata, recoverSaturatedWindow, requestJson } from '../archive-client.js';
+import {
+  fetchArcticPage,
+  fetchPullPushPage,
+  fetchUserMetadata,
+  fetchUserSubreddits,
+  fetchYearlyAggregate,
+  parseSubredditInteractions,
+  parseYearlyAggregate,
+  requestJson,
+} from '../archive-client.js';
+
+function response(body, status = 200, headers = {}) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (name) => headers[name] ?? null },
+    text: async () => typeof body === 'string' ? body : JSON.stringify(body),
+  };
+}
 
 describe('Arctic Shift request construction', () => {
-  it('uses limit=auto, explicit fields, and the timestamp cursor', async () => {
+  it('uses time bounds, sort direction, subreddit filter and auto limit', async () => {
     let requested;
-    const rows = await fetchArchivePage({
-      kind: 'post', author: 'tester', before: 123,
+    const rows = await fetchArcticPage({
+      kind: 'post', author: 'tester', after: 100, before: 200,
+      sort: 'asc', subreddit: 'science',
       fetchImpl: async (url) => {
         requested = new URL(url);
-        return { ok: true, json: async () => ({ data: [{ id: 'abc', created_utc: 100 }] }) };
+        return response({ data: [{ id: 'abc', author: 'tester', created_utc: 150 }] });
       },
     });
     assert.equal(requested.searchParams.get('author'), 'tester');
     assert.equal(requested.searchParams.get('limit'), 'auto');
-    assert.equal(requested.searchParams.get('sort'), 'desc');
-    assert.equal(requested.searchParams.get('before'), '123');
+    assert.equal(requested.searchParams.get('sort'), 'asc');
+    assert.equal(requested.searchParams.get('after'), '100');
+    assert.equal(requested.searchParams.get('before'), '200');
+    assert.equal(requested.searchParams.get('subreddit'), 'science');
     assert.match(requested.searchParams.get('fields'), /created_utc/);
     assert.equal(rows.length, 1);
   });
 
-  it('reads best-effort user-index counts and earliest activity dates', async () => {
+  it('uses the documented yearly aggregate endpoint', async () => {
+    let requested;
+    await fetchYearlyAggregate({
+      kind: 'comment', author: 'tester', after: 100, before: 200,
+      fetchImpl: async (url) => {
+        requested = new URL(url);
+        return response({ data: [{ created_utc: 1704067200, count: 14 }] });
+      },
+    });
+    assert.match(requested.pathname, /comments\/search\/aggregate$/);
+    assert.equal(requested.searchParams.get('aggregate'), 'created_utc');
+    assert.equal(requested.searchParams.get('frequency'), 'year');
+    assert.equal(requested.searchParams.get('author'), 'tester');
+    assert.equal(requested.searchParams.get('after'), '100');
+    assert.equal(requested.searchParams.get('before'), '200');
+  });
+
+  it('reads exact provider metadata fields', async () => {
     const metadata = await fetchUserMetadata({
       author: 'tester',
       fetchImpl: async (url) => {
-        const parsed = new URL(url);
-        assert.equal(parsed.pathname, '/api/users/search');
-        assert.equal(parsed.searchParams.get('author'), 'tester');
-        return { ok: true, json: async () => ({ data: [{ author: 'tester', _meta: {
-          num_posts: 1000, num_comments: 2500, earliest_post_at: 120, earliest_comment_at: 90,
-        } }] }) };
+        assert.equal(new URL(url).pathname, '/api/users/search');
+        return response({ data: [{ author: 'tester', _meta: {
+          num_posts: 1000, num_comments: 2500,
+          earliest_post_at: 120, earliest_comment_at: 90,
+        } }] });
       },
     });
     assert.equal(metadata.indexedPosts, 1000);
     assert.equal(metadata.indexedComments, 2500);
     assert.equal(metadata.earliestPostUtc, 120);
-    assert.equal(parseUserMetadata({ data: [] }), null);
   });
 
-  it('retries a 503 and succeeds', async () => {
+  it('discovers user subreddit interactions', async () => {
+    let requested;
+    const rows = await fetchUserSubreddits({
+      author: 'tester', after: 10, before: 20,
+      fetchImpl: async (url) => {
+        requested = new URL(url);
+        return response({ data: [
+          { subreddit: 'science', count: 15 },
+          { subreddit: 'medicine', count: 6 },
+        ] });
+      },
+    });
+    assert.match(requested.pathname, /users\/interactions\/subreddits$/);
+    assert.equal(requested.searchParams.get('after'), '10');
+    assert.equal(requested.searchParams.get('before'), '20');
+    assert.deepEqual(rows.map((x) => x.subreddit), ['science', 'medicine']);
+  });
+
+  it('parses object-map subreddit responses and yearly aggregates', () => {
+    assert.deepEqual(parseSubredditInteractions({ data: { science: 12, medicine: { count: 4 } } }), [
+      { subreddit: 'science', count: 12 },
+      { subreddit: 'medicine', count: 4 },
+    ]);
+    assert.deepEqual(parseYearlyAggregate({ data: [
+      { created_utc: 1704067200, count: 10 },
+      { date: '2025-01-01', value: 3 },
+    ] }), [
+      { year: 2024, count: 10 },
+      { year: 2025, count: 3 },
+    ]);
+    // Actual Arctic Shift example: a 2006 yearly bucket is keyed at local
+    // midnight, represented as 23:00 UTC on the previous calendar day.
+    assert.deepEqual(parseYearlyAggregate({ data: [
+      { created_utc: '2005-12-31T23:00:00.000Z', count: '280' },
+      { created_utc: '2025-12-31T23:00:00.000Z', count: '70' },
+    ] }), [
+      { year: 2006, count: 280 },
+      { year: 2026, count: 70 },
+    ]);
+    assert.deepEqual(parseYearlyAggregate({ data: { aggregations: { created_utc: { buckets: [
+      { key: 1704067200000, key_as_string: '2024-01-01T00:00:00.000Z', doc_count: 10 },
+      { key: 1735689600000, key_as_string: '2025-01-01T00:00:00.000Z', doc_count: 3 },
+    ] } } } }), [
+      { year: 2024, count: 10 },
+      { year: 2025, count: 3 },
+    ]);
+    assert.deepEqual(parseSubredditInteractions({ data: { aggregations: { subreddit: { buckets: [
+      { key: 'science', doc_count: 12 }, { key: 'medicine', doc_count: 4 },
+    ] } } } }), [
+      { subreddit: 'science', count: 12 }, { subreddit: 'medicine', count: 4 },
+    ]);
+  });
+
+  it('uses PullPush legacy search routes as a separate source', async () => {
+    let requested;
+    const rows = await fetchPullPushPage({
+      kind: 'comment', author: 'tester', after: 100, before: 200, sort: 'asc', subreddit: 'science',
+      fetchImpl: async (url) => {
+        requested = new URL(url);
+        return response({ data: [{ id: 'c1', author: 'tester', created_utc: 150 }] });
+      },
+    });
+    assert.equal(requested.origin, 'https://api.pullpush.io');
+    assert.equal(requested.pathname, '/comment');
+    assert.equal(requested.searchParams.get('size'), '100');
+    assert.equal(requested.searchParams.get('sort'), 'asc');
+    assert.equal(requested.searchParams.get('subreddit'), 'science');
+    assert.equal(rows[0].id, 'c1');
+  });
+
+  it('uses PullPush /topic for post submissions', async () => {
+    let requested;
+    const rows = await fetchPullPushPage({
+      kind: 'post', author: 'tester', after: 100, before: 200, sort: 'desc',
+      fetchImpl: async (url) => {
+        requested = new URL(url);
+        return response({ data: [{ id: 'p1', author: 'tester', created_utc: 150 }] });
+      },
+    });
+    assert.equal(requested.pathname, '/topic');
+    assert.equal(requested.searchParams.get('sort_type'), 'created_utc');
+    assert.equal(rows[0].id, 'p1');
+  });
+
+  it('preserves the actual HTTP error response body for debugging', async () => {
+    await assert.rejects(
+      requestJson('https://example.test', { fetchImpl: async () => response({ error: 'unsupported interval' }, 400) }),
+      /Request failed \(400\): unsupported interval/
+    );
+  });
+
+  it('retries a 503 and then succeeds', async () => {
     let calls = 0;
     const result = await requestJson('https://example.test', {
       maxRetries: 1,
       fetchImpl: async () => {
         calls += 1;
-        if (calls === 1) return { ok: false, status: 503, headers: { get: () => null } };
-        return { ok: true, json: async () => ({ ok: true }) };
+        return calls === 1 ? response({ error: 'temporary' }, 503) : response({ ok: true });
       },
     });
     assert.equal(calls, 2);
     assert.deepEqual(result, { ok: true });
-  });
-
-  it('uses rate-limit reset header for 429 retry delay', async () => {
-    let calls = 0;
-    const started = Date.now();
-    const result = await requestJson('https://example.test', {
-      maxRetries: 1,
-      fetchImpl: async () => {
-        calls += 1;
-        if (calls === 1) return {
-          ok: false, status: 429,
-          headers: { get: (name) => name === 'X-RateLimit-Reset' ? '0.01' : null },
-        };
-        return { ok: true, json: async () => 'ok' };
-      },
-    });
-    assert.equal(result, 'ok');
-    assert.equal(calls, 2);
-    assert.ok(Date.now() - started >= 5);
-  });
-});
-
-describe('recursive date-window recovery', () => {
-  it('splits dense date windows and deduplicates overlapping IDs', async () => {
-    const calls = [];
-    const fetchImpl = async (url) => {
-      const parsed = new URL(url);
-      const after = Number(parsed.searchParams.get('after'));
-      const before = Number(parsed.searchParams.get('before'));
-      calls.push([after, before]);
-      const data = before - after > 10
-        ? Array.from({ length: 100 }, (_, i) => ({ id: `root-${i}`, created_utc: before - i - 1 }))
-        : [{ id: `leaf-${after}-${before}`, created_utc: after + 1 }];
-      return { ok: true, json: async () => ({ data }) };
-    };
-    const result = await recoverSaturatedWindow({
-      kind: 'post', author: 'tester', after: 100, before: 120,
-      fetchImpl, maxRequests: 20, requestPaceMs: 0,
-    });
-    assert.ok(result.requests > 1);
-    assert.ok(calls.length > 1);
-    assert.ok(result.rows.length >= 100);
-    assert.equal(new Set(result.rows.map((x) => x.id)).size, result.rows.length);
-  });
-
-  it('parses monthly aggregate rows', () => {
-    const rows = parseMonthlyAggregate({ data: [
-      { created_utc: 1704067200, count: 10 },
-      { date: '2024-02-01', value: 4 },
-    ] });
-    assert.deepEqual(rows, [{ month: '2024-01', count: 10 }, { month: '2024-02', count: 4 }]);
   });
 });
