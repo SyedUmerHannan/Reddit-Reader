@@ -5,10 +5,17 @@
   "description": "Static browser explorer for publicly archived Reddit posts and comments",
   "type": "module",
   "scripts": {
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "test:unit": "node --test tests/*.test.js",
+    "test:e2e": "node node_modules/@playwright/test/cli.js test",
+    "test:all": "npm run test:unit && npm run test:e2e",
+    "serve": "node scripts/static-server.mjs"
   },
   "engines": {
     "node": ">=18"
   },
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@playwright/test": "^1.64.1"
+  }
 }

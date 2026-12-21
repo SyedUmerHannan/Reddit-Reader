@@ -51,7 +51,16 @@ The service may be unavailable, rate-limited, or incomplete. This app cannot ret
 ### Tests
 
 ```bash
+# Unit tests (Node built-in runner)
 npm test
+
+# Browser e2e (Playwright + Chromium, mocked API)
+npm install          # installs devDependencies
+npx playwright install chromium
+npm run test:e2e
+
+# Both
+npm run test:all
 ```
 
 Coverage includes username validation, link allowlisting, API response shapes, stream pagination state, export/CSV safety, and a lightweight DOM-mock check that XSS payloads stay in `textContent`.
@@ -91,3 +100,8 @@ Reddit-Reader/
 - Browser `fetch` does not set a custom User-Agent (the live API probe from this environment used one when required).
 - Timestamp cursors are the only supported pagination mechanism; same-second collisions may drop edge records.
 - Rendering security tests use a minimal DOM mock in Node (no full browser automation in CI).
+
+
+## Deployment status note
+
+GitHub Pages must be enabled under repository **Settings → Pages** (branch `main`, folder `/ (root)`). Until enabled, `https://syedumerhannan.github.io/Reddit-Reader/` will return 404.

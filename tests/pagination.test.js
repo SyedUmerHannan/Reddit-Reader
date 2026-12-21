@@ -117,6 +117,59 @@ describe('multi-page pagination', () => {
     assert.equal(stream.exhausted, true);
     assert.equal(r.exhaustedNow, true);
   });
+  it('overlapping timestamps across three pages: exclusive cursor + dedupe', () => {
+    const stream = createStream();
+    // Page 1: two items at ts 500
+    let r = applyPageToStream(
+      stream,
+      [
+        { id: 'a', created_utc: 500, title: 'A' },
+        { id: 'b', created_utc: 500, title: 'B' },
+      ],
+      'post'
+    );
+    assert.equal(r.added, 2);
+    assert.equal(stream.cursor, 500);
+
+    // Page 2: API exclusive of before=500 returns ts 400 pair
+    r = applyPageToStream(
+      stream,
+      [
+        { id: 'c', created_utc: 400, title: 'C' },
+        { id: 'd', created_utc: 400, title: 'D' },
+      ],
+      'post'
+    );
+    assert.equal(r.added, 2);
+    assert.equal(stream.cursor, 400);
+    assert.equal(stream.items.length, 4);
+
+    // Page 3
+    r = applyPageToStream(
+      stream,
+      [
+        { id: 'e', created_utc: 300, title: 'E' },
+        { id: 'f', created_utc: 200, title: 'F' },
+      ],
+      'post'
+    );
+    assert.equal(r.added, 2);
+    assert.equal(stream.items.length, 6);
+    assert.equal(stream.exhausted, false);
+
+    // Duplicate boundary re-delivery should add 0 and exhaust
+    r = applyPageToStream(
+      stream,
+      [
+        { id: 'e', created_utc: 300, title: 'E' },
+        { id: 'f', created_utc: 200, title: 'F' },
+      ],
+      'post'
+    );
+    assert.equal(r.added, 0);
+    assert.equal(stream.exhausted, true);
+    assert.equal(stream.items.length, 6);
+  });
 });
 
 describe('export respects filter and sort over multi-page data', () => {
