@@ -126,11 +126,11 @@ export function rowsFromResponse(json) {
   return normalizeApiResponse(json);
 }
 
-export async function fetchArcticPage({ kind, author, after = null, before = null, sort = 'desc', subreddit = null, signal, onRetry, fetchImpl }) {
+export async function fetchArcticPage({ kind, author, after = null, before = null, sort = 'desc', subreddit = null, limit = 'auto', signal, onRetry, fetchImpl }) {
   const endpoint = kind === 'post' ? '/posts/search' : '/comments/search';
   const params = new URLSearchParams({
     author,
-    limit: 'auto',
+    limit: String(limit),
     sort,
     fields: kind === 'post' ? POST_FIELDS : COMMENT_FIELDS,
   });

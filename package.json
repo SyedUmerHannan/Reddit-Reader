@@ -1,8 +1,8 @@
 {
   "name": "reddit-reader",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "private": true,
-  "description": "Multi-route Reddit archive reader with temporal sharding, bidirectional retrieval, source reconciliation and bulk dump extraction",
+  "description": "Reddit archive reader with Fast and Full retrieval modes, temporal sharding, source reconciliation and bulk dump extraction",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.js",

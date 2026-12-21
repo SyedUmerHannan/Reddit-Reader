@@ -1,4 +1,4 @@
-/** Reddit Reader 3.0 — one-button, multi-route full-history retrieval. */
+/** Reddit Reader 3.0.1 — Fast and Full archive retrieval modes. */
 
 'use strict';
 
@@ -19,6 +19,7 @@ import {
   dateOf,
 } from './core.js';
 import { collectFullHistory } from './retrieval-engine.js';
+import { fetchArcticPage } from './archive-client.js';
 import { loadProfile, saveProfileState, saveRecords } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -52,6 +53,21 @@ function streamFor(kind) { return kind === 'post' ? state.posts : state.comments
 function updateStatus(message) {
   state.status = message || '';
   $('status').textContent = state.status;
+}
+
+function selectedRetrievalMode() {
+  return $('modeFull')?.checked ? 'full' : 'fast';
+}
+
+function updateModeControls() {
+  const mode = selectedRetrievalMode();
+  $('modeFast').disabled = state.scanRunning;
+  $('modeFull').disabled = state.scanRunning;
+  $('modeFast').closest('.mode-option')?.classList.toggle('selected', mode === 'fast');
+  $('modeFull').closest('.mode-option')?.classList.toggle('selected', mode === 'full');
+  $('runBtn').textContent = state.scanRunning
+    ? 'Retrieving…'
+    : mode === 'full' ? 'Run full retrieval' : 'Run fast search';
 }
 
 function updateProgress(progress = {}) {
@@ -213,7 +229,7 @@ function render() {
   }
 
   $('runBtn').disabled = state.scanRunning;
-  $('runBtn').textContent = state.scanRunning ? 'Retrieving…' : 'Run full retrieval';
+  updateModeControls();
   $('cancelBtn').classList.toggle('hidden', !state.scanRunning);
   $('exportJson').disabled = !allItems.length || state.scanRunning;
   $('exportCsv').disabled = !allItems.length || state.scanRunning;
@@ -232,6 +248,129 @@ function restoreSaved(saved) {
   mergeIntoStream('comment', comments);
   state.runReport = saved.profile?.runReport || null;
   state.checkpoint = saved.profile?.checkpoint || null;
+}
+
+async function runFastSearch() {
+  if (state.scanRunning) return;
+  let author;
+  try { author = normalizeUsername($('username').value); }
+  catch (error) { updateStatus(error.message || 'Enter a valid Reddit username.'); return; }
+
+  const sameProfile = author.toLowerCase() === state.user.toLowerCase();
+  if (!sameProfile) {
+    state.posts = createStream();
+    state.comments = createStream();
+    state.profileMetadata = null;
+    state.runReport = null;
+    state.checkpoint = null;
+  }
+  state.user = author;
+  state.renderLimit = RENDER_PAGE_SIZE;
+  state.scanRunning = true;
+  state.scanController = new AbortController();
+  state.progress = {
+    stage: 'fast',
+    message: 'Fetching newest posts and comments',
+    requests: 0,
+    records: state.posts.items.length + state.comments.items.length,
+  };
+  updateStatus('');
+  $('profile').classList.remove('hidden');
+  $('toolbar').classList.remove('hidden');
+  history.replaceState(null, '', `#${encodeURIComponent(author)}`);
+
+  const errors = [];
+  let postRows = [];
+  let commentRows = [];
+  try {
+    if (!sameProfile || (!state.posts.items.length && !state.comments.items.length)) {
+      try {
+        const saved = await loadProfile(author);
+        if (saved?.profile) restoreSaved(saved);
+      } catch (error) {
+        state.storageAvailable = false;
+        state.storageWarning = error.message;
+      }
+    }
+    render();
+
+    // Fast mode intentionally makes one bounded request per stream. It does
+    // not discover metadata/subreddits, subdivide time ranges, or query PullPush.
+    const jobs = await Promise.allSettled(['post', 'comment'].map((kind) => fetchArcticPage({
+      kind,
+      author,
+      sort: 'desc',
+      limit: '100',
+      signal: state.scanController.signal,
+      onRetry: ({ attempt, maxRetries, delay, status }) => {
+        updateStatus(`${kind === 'post' ? 'Posts' : 'Comments'} retry ${attempt}/${maxRetries}${status ? ` (HTTP ${status})` : ''}; waiting ${(delay / 1000).toFixed(1)}s…`);
+      },
+    })));
+
+    for (let index = 0; index < jobs.length; index += 1) {
+      const kind = index === 0 ? 'post' : 'comment';
+      const result = jobs[index];
+      state.progress.requests += 1;
+      if (result.status === 'fulfilled') {
+        const rows = result.value;
+        if (kind === 'post') postRows = rows;
+        else commentRows = rows;
+        const merged = mergeIntoStream(kind, rows);
+        await persistBatch(kind, merged.persisted);
+      } else if (result.reason?.name === 'AbortError') {
+        errors.push(`${kind}: cancelled`);
+      } else {
+        const message = result.reason?.message || 'Archive request failed.';
+        errors.push(`${kind}: ${message}`);
+        streamFor(kind).lastError = message;
+      }
+      state.progress.records = state.posts.items.length + state.comments.items.length;
+      render();
+    }
+
+    state.runReport = {
+      mode: 'fast',
+      scanComplete: false,
+      requests: state.progress.requests,
+      unresolvedWindows: [],
+      totals: {
+        posts: state.posts.items.length,
+        comments: state.comments.items.length,
+        uniqueRecords: state.posts.items.length + state.comments.items.length,
+      },
+      sources: {
+        'arctic-shift': {
+          requests: state.progress.requests,
+          records: postRows.length + commentRows.length,
+          errors,
+          warnings: ['Fast mode retrieves only the newest bounded page from each stream.'],
+        },
+        pullpush: { enabled: false, requests: 0, records: 0, errors: [] },
+      },
+    };
+    await persistBatch('post', []);
+
+    if (state.scanController.signal.aborted) {
+      updateStatus('Fast search cancelled. Retrieved records have been kept.');
+    } else if (errors.length) {
+      updateStatus(`Fast search retrieved ${state.posts.items.length.toLocaleString()} posts and ${state.comments.items.length.toLocaleString()} comments. ${errors.join(' · ')}`);
+    } else {
+      updateStatus(`Fast search retrieved ${postRows.length.toLocaleString()} posts and ${commentRows.length.toLocaleString()} comments.`);
+    }
+  } catch (error) {
+    if (error.name === 'AbortError') updateStatus('Fast search cancelled. Retrieved records have been kept.');
+    else updateStatus(`Fast search stopped: ${error.message}`);
+  } finally {
+    state.scanRunning = false;
+    state.scanController = null;
+    state.progress = {
+      ...state.progress,
+      stage: 'complete',
+      message: 'Fast search complete',
+      records: state.posts.items.length + state.comments.items.length,
+    };
+    render();
+  }
 }
 
 async function runFullRetrieval() {
@@ -344,7 +483,8 @@ function exportRecords(format) {
 function exportDiagnostics() {
   const payload = {
     application: 'Reddit Reader',
-    version: '3.0.0',
+    version: '3.0.1',
+    retrievalMode: state.runReport?.mode || 'unknown',
     exportedAt: new Date().toISOString(),
     username: state.user,
     totals: { posts: state.posts.items.length, comments: state.comments.items.length, uniqueRecords: state.posts.items.length + state.comments.items.length },
@@ -391,7 +531,13 @@ async function importBulkFile(file) {
 }
 
 // Events: there is only one retrieval mode: the complete multi-route run.
-$('searchForm').addEventListener('submit', (event) => { event.preventDefault(); runFullRetrieval(); });
+$('searchForm').addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (selectedRetrievalMode() === 'full') runFullRetrieval();
+  else runFastSearch();
+});
+$('modeFast').addEventListener('change', updateModeControls);
+$('modeFull').addEventListener('change', updateModeControls);
 $('cancelBtn').addEventListener('click', cancelRetrieval);
 $('exportJson').addEventListener('click', () => exportRecords('json'));
 $('exportCsv').addEventListener('click', () => exportRecords('csv'));
@@ -415,8 +561,9 @@ $('sort').addEventListener('change', render);
 const initial = decodeURIComponent(location.hash.slice(1) || '');
 if (initial) {
   $('username').value = initial;
-  // Deliberately run the same complete workflow for shared profile URLs.
-  runFullRetrieval();
+  // Shared profile URLs use the default Fast mode unless Full is selected.
+  if (selectedRetrievalMode() === 'full') runFullRetrieval();
+  else runFastSearch();
 }
 
 const THEME_KEY = 'reddit-reader-theme';

@@ -41,6 +41,20 @@ describe('Arctic Shift request construction', () => {
     assert.equal(rows.length, 1);
   });
 
+  it('supports the bounded 100-record request used by Fast mode', async () => {
+    let requested;
+    const rows = await fetchArcticPage({
+      kind: 'comment', author: 'tester', limit: '100', sort: 'desc',
+      fetchImpl: async (url) => {
+        requested = new URL(url);
+        return response({ data: [{ id: 'c-fast', author: 'tester', created_utc: 150 }] });
+      },
+    });
+    assert.equal(requested.searchParams.get('limit'), '100');
+    assert.equal(requested.searchParams.get('sort'), 'desc');
+    assert.equal(rows[0].id, 'c-fast');
+  });
+
   it('uses the documented yearly aggregate endpoint', async () => {
     let requested;
     await fetchYearlyAggregate({

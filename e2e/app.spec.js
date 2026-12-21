@@ -23,17 +23,22 @@ function standardHandlers(overrides = {}) {
   };
 }
 
-async function run(page, username = 'testuser') {
+async function run(page, username = 'testuser', mode = 'fast') {
   await page.fill('#username', username);
+  if (mode === 'full') await page.locator('#modeFull').check();
+  else await page.locator('#modeFast').check();
   await page.click('#runBtn');
-  await expect(page.locator('#status')).toContainText('Retrieved', { timeout: 15000 });
+  await expect(page.locator('#status')).toContainText(mode === 'full' ? 'Retrieved' : 'Fast search retrieved', { timeout: 15000 });
 }
 
-test.describe('Reddit Reader 3.0 browser workflow', () => {
-  test('shows one full-retrieval action and removes explanatory copy', async ({ page }) => {
+test.describe('Reddit Reader 3.0.1 browser workflow', () => {
+  test('shows exactly two retrieval modes, defaults to Fast and removes explanatory copy', async ({ page }) => {
     await installApiMock(page, standardHandlers());
     await page.goto('/');
-    await expect(page.locator('#runBtn')).toHaveText('Run full retrieval');
+    await expect(page.locator('#runBtn')).toHaveText('Run fast search');
+    await expect(page.locator('.mode-option')).toHaveCount(2);
+    await expect(page.locator('#modeFast')).toBeChecked();
+    await expect(page.locator('#modeFull')).not.toBeChecked();
     await expect(page.locator('#loadMore')).toHaveCount(0);
     await expect(page.locator('#fullScan')).toHaveCount(0);
     await expect(page.locator('#coverageCheck')).toHaveCount(0);
@@ -43,10 +48,27 @@ test.describe('Reddit Reader 3.0 browser workflow', () => {
     await expect(page.locator('body')).not.toContainText('No Reddit login. Queries the public Arctic Shift archive');
   });
 
+  test('Fast mode makes only two bounded newest-page requests', async ({ page }) => {
+    const mock = await installApiMock(page, standardHandlers());
+    await page.goto('/');
+    await run(page, 'testuser', 'fast');
+    expect(mock.requests('posts')).toHaveLength(1);
+    expect(mock.requests('comments')).toHaveLength(1);
+    expect(mock.requests('posts')[0].params.limit).toBe('100');
+    expect(mock.requests('comments')[0].params.limit).toBe('100');
+    expect(mock.requests('posts')[0].params.sort).toBe('desc');
+    expect(mock.requests('comments')[0].params.sort).toBe('desc');
+    expect(mock.requests('users')).toHaveLength(0);
+    expect(mock.requests('subreddits')).toHaveLength(0);
+    expect(mock.requests('postAggregate')).toHaveLength(0);
+    expect(mock.requests('commentAggregate')).toHaveLength(0);
+    await expect(page.locator('.item')).toHaveCount(2);
+  });
+
   test('runs full multi-route retrieval and renders posts/comments', async ({ page }) => {
     const mock = await installApiMock(page, standardHandlers());
     await page.goto('/');
-    await run(page);
+    await run(page, 'testuser', 'full');
     await expect(page.locator('#profileName')).toHaveText('u/testuser');
     await expect(page.locator('#postCount')).toHaveCount(0);
     await expect(page.locator('#commentCount')).toHaveCount(0);

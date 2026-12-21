@@ -28,8 +28,18 @@
     <main>
       <form id="searchForm" class="search">
         <input id="username" autocomplete="off" spellcheck="false" aria-label="Reddit username or profile URL" placeholder="Reddit username or profile URL" required>
-        <button class="btn" id="runBtn" type="submit">Run full retrieval</button>
+        <button class="btn" id="runBtn" type="submit">Run fast search</button>
       </form>
+      <div class="retrieval-modes" role="radiogroup" aria-label="Retrieval mode">
+        <label class="mode-option selected" for="modeFast">
+          <input id="modeFast" type="radio" name="retrievalMode" value="fast" checked>
+          <span>Fast</span>
+        </label>
+        <label class="mode-option" for="modeFull">
+          <input id="modeFull" type="radio" name="retrievalMode" value="full">
+          <span>Full</span>
+        </label>
+      </div>
 
       <div id="status" class="status" role="status" aria-live="polite"></div>
       <section id="progressWrap" class="progress-wrap hidden" aria-live="polite">

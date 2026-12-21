@@ -1,6 +1,6 @@
-# Reddit Reader 3.0
+# Reddit Reader 3.0.1
 
-A minimalist Reddit archive reader with one retrieval action: **Run full retrieval**. It uses independently bounded archive queries, merges records by Reddit ID, and saves progress locally as requests complete.
+A minimalist Reddit archive reader with two retrieval modes: **Fast** for a quick recent sample and **Full** for the broader multi-route historical scan. Fast is selected by default. Both modes merge records by Reddit ID and save retrieved records locally.
 
 ## What the full run does
 
@@ -36,9 +36,9 @@ Open the local URL printed by the server (normally `http://127.0.0.1:4173`). ES 
 
 ## Use
 
-Enter a Reddit username or profile URL and press **Run full retrieval**. There is no quick/partial search mode or separate coverage button. The progress bar reports the active retrieval stage. The existing results remain available if the run is cancelled. Successful query windows are checkpointed so an interrupted run can resume in the same browser.
+Enter a Reddit username or profile URL. Choose **Fast** or **Full** directly below the username field, then submit. **Fast** is selected by default and retrieves one newest page of up to 100 posts and one newest page of up to 100 comments from Arctic Shift. It deliberately skips profile discovery, subreddit fan-out, temporal sharding, yearly aggregate checks, and PullPush. **Full** runs the complete multi-route historical workflow described above. The submit button label updates to match the selected mode.
 
-Filtering, sorting, record tabs, JSON/CSV export, and diagnostics export are available after retrieval. The optional **Import bulk results** control imports output from the offline dump extractor; it is not a second online retrieval mode.
+Filtering, sorting, record tabs, JSON/CSV export, and diagnostics export are available after retrieval. The optional **Import bulk results** control imports output from the offline dump extractor. Full-mode query windows and records are checkpointed in the same browser.
 
 The app uses conservative request pacing. Do not repeatedly restart the same retrieval or open many copies of the app against the same provider.
 
