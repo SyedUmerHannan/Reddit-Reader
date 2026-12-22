@@ -126,6 +126,57 @@ export function rowsFromResponse(json) {
   return normalizeApiResponse(json);
 }
 
+/**
+ * Fast-mode transport intentionally mirrors the original working Reddit Reader
+ * implementation: a plain GET, no fields projection, no timeout wrapper, and
+ * no retry middleware. This keeps the quick path as small as possible and
+ * avoids coupling it to the more complex Full-mode client.
+ */
+export async function fetchFastArcticPage({ kind, author, fetchImpl = globalThis.fetch }) {
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('Fetch is unavailable in this browser.');
+  }
+  const endpoint = kind === 'post' ? '/posts/search' : '/comments/search';
+  const params = new URLSearchParams({
+    author,
+    limit: '100',
+    sort: 'desc',
+  });
+  const url = `${ARCTIC_API}${endpoint}?${params}`;
+
+  let response;
+  try {
+    // Match the original Reddit Reader request shape exactly.
+    response = await fetchImpl(url, {
+      headers: { Accept: 'application/json' },
+    });
+  } catch (error) {
+    const detail = error?.message || 'The browser blocked or could not complete the request.';
+    const wrapped = new Error(
+      `Could not reach Arctic Shift for ${kind}s. Browser network/CORS failure: ${detail}. ` +
+      `Check whether this endpoint opens directly: ${url}`
+    );
+    wrapped.cause = error;
+    wrapped.url = url;
+    throw wrapped;
+  }
+
+  const raw = await response.text();
+  let json = null;
+  if (raw) {
+    try { json = JSON.parse(raw); }
+    catch {
+      throw new Error(`Arctic Shift returned non-JSON data for ${kind}s (HTTP ${response.status}): ${raw.slice(0, 240)}`);
+    }
+  }
+  if (!response.ok) {
+    const detail = messageFromBody(json) || raw.slice(0, 300);
+    throw new Error(`Arctic Shift ${kind} request failed (HTTP ${response.status})${detail ? `: ${detail}` : ''}`);
+  }
+  if (json == null) throw new Error(`Arctic Shift returned an empty ${kind} response.`);
+  return rowsFromResponse(json);
+}
+
 export async function fetchArcticPage({ kind, author, after = null, before = null, sort = 'desc', subreddit = null, limit = 'auto', signal, onRetry, fetchImpl }) {
   const endpoint = kind === 'post' ? '/posts/search' : '/comments/search';
   const params = new URLSearchParams({

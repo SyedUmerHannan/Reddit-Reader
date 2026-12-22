@@ -1,4 +1,6 @@
-# Reddit Reader 3.0.1
+# Reddit Reader 3.0.2
+
+A minimalist Reddit archive reader with two retrieval modes: **Fast** for a quick recent sample and **Full** for the broader multi-route historical scan. Fast is selected by default. Both modes merge records by Reddit ID and save retrieved records locally.
 
 A minimalist Reddit archive reader with two retrieval modes: **Fast** for a quick recent sample and **Full** for the broader multi-route historical scan. Fast is selected by default. Both modes merge records by Reddit ID and save retrieved records locally.
 
@@ -112,3 +114,7 @@ Reddit-Reader/
 ├── tests/
 └── e2e/
 ```
+
+## 3.0.2 Fast-mode network compatibility fix
+
+Fast mode now uses a dedicated transport matching the original working reader: a plain GET to the existing Arctic Shift posts/comments search endpoints, `author`, `limit=100`, and `sort=desc`, with only the `Accept: application/json` header. It does not add a `fields` projection, retry wrapper, nested timeout `AbortController`, or Full-mode network middleware. Network failures include the request endpoint to help distinguish provider/network/CORS failures from HTTP errors.

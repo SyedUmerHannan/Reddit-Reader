@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   fetchArcticPage,
+  fetchFastArcticPage,
   fetchPullPushPage,
   fetchUserMetadata,
   fetchUserSubreddits,
@@ -19,6 +20,63 @@ function response(body, status = 200, headers = {}) {
     text: async () => typeof body === 'string' ? body : JSON.stringify(body),
   };
 }
+
+describe('legacy-compatible Fast mode transport', () => {
+  it('uses the original plain GET request without fields or timeout middleware', async () => {
+    let requested;
+    let options;
+    const rows = await fetchFastArcticPage({
+      kind: 'post',
+      author: 'CornBreadEarL84',
+      fetchImpl: async (url, init) => {
+        requested = new URL(url);
+        options = init;
+        return response({ data: [{ id: 'fast-one', author: 'CornBreadEarL84', created_utc: 123 }] });
+      },
+    });
+    assert.equal(requested.origin, 'https://arctic-shift.photon-reddit.com');
+    assert.equal(requested.pathname, '/api/posts/search');
+    assert.equal(requested.searchParams.get('author'), 'CornBreadEarL84');
+    assert.equal(requested.searchParams.get('limit'), '100');
+    assert.equal(requested.searchParams.get('sort'), 'desc');
+    assert.equal(requested.searchParams.has('fields'), false);
+    assert.deepEqual(options, { headers: { Accept: 'application/json' } });
+    assert.equal(rows[0].id, 'fast-one');
+  });
+
+  it('uses the original comment endpoint', async () => {
+    let requested;
+    const rows = await fetchFastArcticPage({
+      kind: 'comment', author: 'tester',
+      fetchImpl: async (url) => {
+        requested = new URL(url);
+        return response({ data: [{ id: 'fast-comment', author: 'tester', created_utc: 123 }] });
+      },
+    });
+    assert.equal(requested.pathname, '/api/comments/search');
+    assert.equal(rows[0].id, 'fast-comment');
+  });
+
+  it('turns browser-level network failures into actionable errors', async () => {
+    await assert.rejects(
+      fetchFastArcticPage({
+        kind: 'post', author: 'tester',
+        fetchImpl: async () => { throw new TypeError('Failed to fetch'); },
+      }),
+      /network\/CORS failure.*https:\/\/arctic-shift\.photon-reddit\.com\/api\/posts\/search/
+    );
+  });
+
+  it('preserves HTTP status and server error details', async () => {
+    await assert.rejects(
+      fetchFastArcticPage({
+        kind: 'comment', author: 'tester',
+        fetchImpl: async () => response({ error: 'temporarily unavailable' }, 503),
+      }),
+      /request failed \(HTTP 503\): temporarily unavailable/
+    );
+  });
+});
 
 describe('Arctic Shift request construction', () => {
   it('uses time bounds, sort direction, subreddit filter and auto limit', async () => {

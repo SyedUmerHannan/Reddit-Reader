@@ -19,7 +19,7 @@ import {
   dateOf,
 } from './core.js';
 import { collectFullHistory } from './retrieval-engine.js';
-import { fetchArcticPage } from './archive-client.js';
+import { fetchFastArcticPage } from './archive-client.js';
 import { loadProfile, saveProfileState, saveRecords } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -296,15 +296,9 @@ async function runFastSearch() {
 
     // Fast mode intentionally makes one bounded request per stream. It does
     // not discover metadata/subreddits, subdivide time ranges, or query PullPush.
-    const jobs = await Promise.allSettled(['post', 'comment'].map((kind) => fetchArcticPage({
+    const jobs = await Promise.allSettled(['post', 'comment'].map((kind) => fetchFastArcticPage({
       kind,
       author,
-      sort: 'desc',
-      limit: '100',
-      signal: state.scanController.signal,
-      onRetry: ({ attempt, maxRetries, delay, status }) => {
-        updateStatus(`${kind === 'post' ? 'Posts' : 'Comments'} retry ${attempt}/${maxRetries}${status ? ` (HTTP ${status})` : ''}; waiting ${(delay / 1000).toFixed(1)}s…`);
-      },
     })));
 
     for (let index = 0; index < jobs.length; index += 1) {
