@@ -118,6 +118,49 @@ describe('full retrieval engine', () => {
     assert.equal(result.scanComplete, true);
   });
 
+
+  it('uses PullPush exclude_ids to page through a crowded timestamp boundary', async () => {
+    const archiveTime = Date.UTC(2025, 4, 19) / 1000;
+    const pullPushRequests = [];
+    const fetchImpl = async (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith('/users/search')) {
+        return jsonResponse({ data: [{ author: 'tester', _meta: {
+          earliest_post_at: archiveTime - 1800, earliest_comment_at: archiveTime - 1800,
+        } }] });
+      }
+      if (u.pathname.endsWith('/users/interactions/subreddits')) return jsonResponse({ data: [] });
+      if (u.pathname.endsWith('/search/aggregate')) return jsonResponse({ data: [] });
+      if (u.pathname.endsWith('/posts/search') || u.pathname.endsWith('/comments/search')) return jsonResponse({ data: [] });
+      if (u.hostname === 'api.pullpush.io') {
+        pullPushRequests.push(u);
+        const kind = u.pathname === '/topic' ? 'post' : 'comment';
+        const sort = u.searchParams.get('sort');
+        const excluded = u.searchParams.get('exclude_ids');
+        if (kind === 'comment' || sort === 'asc') return jsonResponse({ data: [] });
+        if (!excluded) {
+          return jsonResponse({ data: Array.from({ length: 100 }, (_, i) => ({
+            id: `tie-${i}`, author: 'tester', created_utc: archiveTime - 100, title: `Tie ${i}`,
+          })) });
+        }
+        return jsonResponse({ data: Array.from({ length: 50 }, (_, i) => ({
+          id: `older-${i}`, author: 'tester', created_utc: archiveTime - 101, title: `Older ${i}`,
+        })) });
+      }
+      return jsonResponse({ error: 'unknown route' }, 404);
+    };
+    const result = await collectFullHistory({
+      author: 'tester', fetchImpl,
+      limits: { arcticPaceMs: 0, pullpushPaceMs: 0, maxRequests: 100, maxSubreddits: 0 },
+    });
+    const descPages = pullPushRequests.filter((u) => u.pathname === '/topic' && u.searchParams.get('sort') === 'desc');
+    assert.equal(descPages.length, 2);
+    assert.equal(descPages[0].searchParams.has('exclude_ids'), false);
+    assert.equal(descPages[1].searchParams.get('before'), String(archiveTime - 100));
+    assert.equal(descPages[1].searchParams.get('exclude_ids').split(',').length, 100);
+    assert.equal(result.posts.length, 150);
+  });
+
   it('keeps Arctic Shift results if PullPush is unavailable', async () => {
     const now = nowFloor();
     const fetchImpl = async (url) => {
@@ -154,7 +197,7 @@ describe('full retrieval engine', () => {
       if (u.pathname.endsWith('/search/aggregate')) return jsonResponse({ data: [] });
       if (u.pathname.endsWith('/posts/search') || u.pathname.endsWith('/comments/search')) {
         const sort = u.searchParams.get('sort');
-        sortLog.push(`${u.pathname}:${sort}`);
+        sortLog.push({ path: u.pathname, sort, limit: u.searchParams.get('limit'), after: u.searchParams.get('after'), before: u.searchParams.get('before') });
         const isPost = u.pathname.endsWith('/posts/search');
         const row = isPost
           ? { id: 'p-one', author: 'tester', created_utc: now - 100, title: 'Post' }
@@ -181,7 +224,7 @@ describe('full retrieval engine', () => {
 
     assert.ok(savedCheckpoint);
     assert.equal(savedCheckpoint.completedQueries.length, 1);
-    assert.ok(firstSorts.some((entry) => entry.endsWith(':desc')));
+    assert.ok(firstSorts.some((entry) => entry.sort === 'desc'));
 
     let finalCheckpoint = null;
     const resumed = await collectFullHistory({
@@ -193,9 +236,10 @@ describe('full retrieval engine', () => {
       onCheckpoint: async (snapshot) => { finalCheckpoint = snapshot; },
     });
 
-    const postDescQueries = secondSorts.filter((entry) => entry.endsWith('/posts/search:desc'));
-    assert.equal(postDescQueries.length, 0);
-    assert.ok(secondSorts.some((entry) => entry.endsWith('/posts/search:asc')));
+    const postHistoryDescQueries = secondSorts.filter((entry) => entry.path.endsWith('/posts/search') && entry.sort === 'desc' && entry.limit !== '1');
+    assert.equal(postHistoryDescQueries.length, 0, 'completed history shards should not be replayed');
+    assert.ok(secondSorts.some((entry) => entry.path.endsWith('/posts/search') && entry.sort === 'desc' && entry.limit === '1'), 'a one-row source health probe is expected on resume');
+    assert.ok(secondSorts.some((entry) => entry.path.endsWith('/posts/search') && entry.sort === 'asc' && entry.limit !== '1'));
     assert.equal(resumed.totals.posts, 1);
     assert.equal(resumed.totals.comments, 1);
     assert.equal(finalCheckpoint.complete, true);

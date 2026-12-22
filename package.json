@@ -1,6 +1,6 @@
 {
   "name": "reddit-reader",
-  "version": "3.0.2",
+  "version": "3.1.1",
   "private": true,
   "description": "Reddit archive reader with Fast and Full retrieval modes, temporal sharding, source reconciliation and bulk dump extraction",
   "type": "module",

@@ -1,7 +1,7 @@
 /** IndexedDB persistence for resumable profile scans. */
 
 const DB_NAME = 'reddit-reader-v3';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 let dbPromise;
 
 function openDb() {
@@ -16,6 +16,7 @@ function openDb() {
         const store = db.createObjectStore('records', { keyPath: ['username', 'kind', 'id'] });
         store.createIndex('byProfile', 'username', { unique: false });
       }
+      if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings', { keyPath: 'key' });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error('Could not open local archive storage.'));
@@ -88,5 +89,57 @@ export async function clearProfile(username) {
     };
     tx.oncomplete = () => resolve(true);
     tx.onerror = () => reject(tx.error || new Error('Could not clear saved profile.'));
+  });
+}
+
+
+export async function setSetting(key, value) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('settings', 'readwrite');
+    tx.objectStore('settings').put({ key, value, updatedAt: new Date().toISOString() });
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error || new Error(`Could not save setting ${key}.`));
+    tx.onabort = () => reject(tx.error || new Error(`Saving setting ${key} was aborted.`));
+  });
+}
+
+export async function getSetting(key) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('settings', 'readonly');
+    const request = tx.objectStore('settings').get(key);
+    tx.oncomplete = () => resolve(request.result?.value ?? null);
+    tx.onerror = () => reject(tx.error || new Error(`Could not read setting ${key}.`));
+  });
+}
+
+export async function requestPersistentStorage() {
+  const storage = globalThis.navigator?.storage;
+  const result = { supported: !!storage, persisted: false, estimate: null, error: null };
+  try {
+    if (storage?.persisted) result.persisted = await storage.persisted();
+    if (!result.persisted && storage?.persist) result.persisted = await storage.persist();
+    if (storage?.estimate) {
+      const estimate = await storage.estimate();
+      result.estimate = {
+        usage: Number(estimate.usage || 0),
+        quota: Number(estimate.quota || 0),
+        usageDetails: estimate.usageDetails || null,
+      };
+    }
+  } catch (error) {
+    result.error = error.message || String(error);
+  }
+  return result;
+}
+
+export async function listStoredProfiles() {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('profiles', 'readonly');
+    const request = tx.objectStore('profiles').getAll();
+    tx.oncomplete = () => resolve(request.result || []);
+    tx.onerror = () => reject(tx.error || new Error('Could not list local profiles.'));
   });
 }

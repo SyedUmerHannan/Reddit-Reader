@@ -230,6 +230,20 @@ describe('Arctic Shift request construction', () => {
     assert.equal(rows[0].id, 'p1');
   });
 
+  it('passes boundary IDs to PullPush exclude_ids pagination', async () => {
+    let requested;
+    await fetchPullPushPage({
+      kind: 'comment', author: 'tester', after: 100, before: 200,
+      sort: 'desc', excludeIds: ['abc123', 'def456', 'abc123'],
+      fetchImpl: async (url) => {
+        requested = new URL(url);
+        return response({ data: [] });
+      },
+    });
+    assert.equal(requested.searchParams.get('before'), '200');
+    assert.equal(requested.searchParams.get('exclude_ids'), 'abc123,def456');
+  });
+
   it('preserves the actual HTTP error response body for debugging', async () => {
     await assert.rejects(
       requestJson('https://example.test', { fetchImpl: async () => response({ error: 'unsupported interval' }, 400) }),

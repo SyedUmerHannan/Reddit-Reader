@@ -31,7 +31,7 @@ async function run(page, username = 'testuser', mode = 'fast') {
   await expect(page.locator('#status')).toContainText(mode === 'full' ? 'Retrieved' : 'Fast search retrieved', { timeout: 15000 });
 }
 
-test.describe('Reddit Reader 3.0.1 browser workflow', () => {
+test.describe('Reddit Reader 3.1.1 browser workflow', () => {
   test('shows exactly two retrieval modes, defaults to Fast and removes explanatory copy', async ({ page }) => {
     await installApiMock(page, standardHandlers());
     await page.goto('/');

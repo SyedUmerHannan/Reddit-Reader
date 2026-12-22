@@ -1,5 +1,5 @@
 /**
- * Reddit Reader 3.0 multi-route historical collector.
+ * Reddit Reader 3.1 multi-source historical collector.
  *
  * Retrieval routes:
  *  - Arctic Shift author/date shards in both chronological directions.
@@ -21,6 +21,7 @@ import {
   parseYearlyAggregate,
 } from './archive-client.js';
 import { dateOf, itemId } from './core.js';
+import { SOURCE_CATALOG, sourceFamilies } from './source-catalog.js';
 
 const REDDIT_EARLIEST_UTC = Date.UTC(2005, 5, 1) / 1000;
 // PullPush's published archive visibility is historical and variable. This
@@ -35,8 +36,24 @@ const DEFAULT_LIMITS = {
   maxDepth: 24,
   maxSubreddits: 15,
   maxFanoutPerYear: 10,
+  maxPullPushPagesPerShard: 12,
   pullpushEnabled: true,
 };
+
+function isNetworkFailure(error) {
+  return /failed to fetch|network|cors|dns|name not resolved|connection|could not reach|timed out|timeout/i.test(String(error?.message || error || ''));
+}
+
+function recordFingerprint(row) {
+  const relevant = {};
+  for (const field of ['id', 'author', 'subreddit', 'created_utc', 'title', 'selftext', 'body', 'url', 'permalink']) {
+    if (row?.[field] != null) relevant[field] = row[field];
+  }
+  const text = JSON.stringify(relevant);
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
 
 function abortIfNeeded(signal) {
   if (signal?.aborted) {
@@ -118,9 +135,31 @@ function mergeCandidate(map, row, kind, source, route, author) {
   if (rowAuthor && rowAuthor !== String(author).toLowerCase()) return { added: false, changed: false, item: null };
   if (!dateOf(row)) return { added: false, changed: false, item: null };
   const key = idKey(row, kind);
+  const now = new Date().toISOString();
+  const fingerprint = recordFingerprint(row);
   const existing = map.get(key);
+  const previousEvidence = existing?.__sourceEvidence || {};
+  const currentEvidence = previousEvidence[source] || { firstSeenAt: now, routes: [], fingerprints: [] };
+  const sourceEvidence = {
+    ...previousEvidence,
+    [source]: {
+      firstSeenAt: currentEvidence.firstSeenAt || now,
+      lastSeenAt: now,
+      routes: [...new Set([...(currentEvidence.routes || []), route])],
+      fingerprints: [...new Set([...(currentEvidence.fingerprints || []), fingerprint])],
+      lineage: SOURCE_CATALOG[source]?.family || `unknown:${source}`,
+    },
+  };
   if (!existing) {
-    const item = { ...row, __kind: kind, __sources: [source], __routes: [route] };
+    const item = {
+      ...row,
+      __kind: kind,
+      __sources: [source],
+      __routes: [route],
+      __sourceEvidence: sourceEvidence,
+      __sourceFamilies: sourceFamilies([source]),
+      __conflicts: [],
+    };
     map.set(key, item);
     return { added: true, changed: true, item };
   }
@@ -130,11 +169,30 @@ function mergeCandidate(map, row, kind, source, route, author) {
   const routes = new Set(existing.__routes || []);
   routes.add(route);
   const merged = { ...existing };
+  const conflicts = [...(existing.__conflicts || [])];
+  const conflictFields = new Set(['author', 'subreddit', 'created_utc', 'title', 'selftext', 'body', 'url', 'permalink']);
   for (const [field, value] of Object.entries(row)) {
-    if ((merged[field] == null || merged[field] === '') && value != null && value !== '') merged[field] = value;
+    if ((merged[field] == null || merged[field] === '') && value != null && value !== '') {
+      merged[field] = value;
+    } else if (conflictFields.has(field) && value != null && merged[field] != null && String(value) !== String(merged[field])) {
+      const signature = `${field}:${fingerprint}:${String(source)}`;
+      if (!conflicts.some((entry) => entry.signature === signature)) {
+        conflicts.push({
+          signature,
+          field,
+          incomingSource: source,
+          incomingFingerprint: fingerprint,
+          retainedFingerprint: recordFingerprint(existing),
+          observedAt: now,
+        });
+      }
+    }
   }
   merged.__sources = [...sources];
   merged.__routes = [...routes];
+  merged.__sourceEvidence = sourceEvidence;
+  merged.__sourceFamilies = sourceFamilies(merged.__sources);
+  merged.__conflicts = conflicts.slice(-100);
   map.set(key, merged);
   return { added: false, changed: JSON.stringify(merged) !== before, item: merged };
 }
@@ -178,8 +236,12 @@ export async function collectFullHistory({
     records: 0,
     unresolvedWindows: [],
     sources: {
-      'arctic-shift': { requests: 0, records: 0, errors: [], warnings: [] },
-      pullpush: { requests: 0, records: 0, errors: [], enabled: !!config.pullpushEnabled },
+      'arctic-shift': { requests: 0, records: 0, errors: [], warnings: [], enabled: true, lineage: 'pushshift-derived' },
+      pullpush: { requests: 0, records: 0, errors: [], enabled: !!config.pullpushEnabled, lineage: 'pushshift-derived' },
+    },
+    sourceHealth: {
+      'arctic-shift': { status: 'not-checked', checkedAt: null, error: null },
+      pullpush: { status: config.pullpushEnabled ? 'not-checked' : 'disabled', checkedAt: null, error: null },
     },
     subreddits: [],
     subredditsByYear: { posts: {}, comments: {} },
@@ -198,6 +260,8 @@ export async function collectFullHistory({
 
   let lastRequestAt = { arctic: 0, pullpush: 0 };
   let pullpushDisabled = !config.pullpushEnabled;
+  const arcticKindsAvailable = { post: true, comment: true };
+  let arcticNetworkUnavailable = false;
   let checkpointFingerprint = null;
   let completedQueries = new Set();
   let queryCounts = new Map();
@@ -282,33 +346,78 @@ export async function collectFullHistory({
     }
   }
 
-  progress('discover', 'Discovering profile history…');
+  progress('discover', 'Checking archive sources and discovering profile history…');
   let metadata = null;
   try {
     countRequest('arctic-shift');
     metadata = await fetchUserMetadata({ author, signal, fetchImpl });
+    report.sourceHealth['arctic-shift'] = { status: 'reachable', checkedAt: new Date().toISOString(), error: null };
   } catch (error) {
     if (error.name === 'AbortError') throw error;
     report.sources['arctic-shift'].errors.push(`User index: ${error.message}`);
+    report.sourceHealth['arctic-shift'] = {
+      status: isNetworkFailure(error) ? 'network-or-cors-failure' : 'endpoint-error',
+      checkedAt: new Date().toISOString(), error: error.message,
+    };
+    if (isNetworkFailure(error)) {
+      arcticNetworkUnavailable = true;
+      arcticKindsAvailable.post = false;
+      arcticKindsAvailable.comment = false;
+      report.sources['arctic-shift'].enabled = false;
+      report.sources['arctic-shift'].warnings.push('Skipped Arctic Shift scans after the initial user-index request could not reach the provider.');
+    }
   }
 
-  try {
-    await pace('arctic');
-    countRequest('arctic-shift');
-    report.subreddits = await fetchUserSubreddits({ author, signal, fetchImpl });
-  } catch (error) {
-    if (error.name === 'AbortError' || String(error.message).startsWith('Safety stop:')) throw error;
-    report.sources['arctic-shift'].errors.push(`Subreddit discovery: ${error.message}`);
-    report.subreddits = [];
+  // A one-row preflight per stream detects route-specific outages before the
+  // expensive yearly scan. The probe rows are retained, not thrown away.
+  if (!arcticNetworkUnavailable) {
+    for (const kind of ['post', 'comment']) {
+      try {
+        await pace('arctic');
+        countRequest('arctic-shift');
+        const probeRows = await fetchArcticPage({ kind, author, limit: '1', sort: 'desc', signal, fetchImpl });
+        await emitRows(probeRows, kind, 'arctic-shift', 'health-probe:desc');
+        arcticKindsAvailable[kind] = true;
+        report.sourceHealth['arctic-shift'] = { status: 'reachable', checkedAt: new Date().toISOString(), error: null };
+      } catch (error) {
+        if (error.name === 'AbortError' || String(error.message).startsWith('Safety stop:')) throw error;
+        arcticKindsAvailable[kind] = false;
+        report.sources['arctic-shift'].errors.push(`${kind} preflight: ${error.message}`);
+        report.sourceHealth['arctic-shift'] = {
+          status: isNetworkFailure(error) ? 'network-or-cors-failure' : 'partial-or-endpoint-error',
+          checkedAt: new Date().toISOString(), error: error.message,
+        };
+        if (isNetworkFailure(error)) {
+          report.sources['arctic-shift'].enabled = false;
+          arcticNetworkUnavailable = true;
+          arcticKindsAvailable.post = false;
+          arcticKindsAvailable.comment = false;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!arcticNetworkUnavailable && (arcticKindsAvailable.post || arcticKindsAvailable.comment)) {
+    try {
+      await pace('arctic');
+      countRequest('arctic-shift');
+      report.subreddits = await fetchUserSubreddits({ author, signal, fetchImpl });
+    } catch (error) {
+      if (error.name === 'AbortError' || String(error.message).startsWith('Safety stop:')) throw error;
+      report.sources['arctic-shift'].errors.push(`Subreddit discovery: ${error.message}`);
+      report.subreddits = [];
+    }
   }
   report.subreddits = report.subreddits.slice(0, config.maxSubreddits);
 
   const boundsByKind = {
-    post: getBounds(metadata, 'post'),
-    comment: getBounds(metadata, 'comment'),
+    post: metadata ? getBounds(metadata, 'post') : { after: REDDIT_EARLIEST_UTC, before: Math.floor(Date.now() / 1000) + 1 },
+    comment: metadata ? getBounds(metadata, 'comment') : { after: REDDIT_EARLIEST_UTC, before: Math.floor(Date.now() / 1000) + 1 },
   };
   const aggregateMaps = { post: new Map(), comment: new Map() };
   for (const kind of ['post', 'comment']) {
+    if (!arcticKindsAvailable[kind]) continue;
     const kindBounds = boundsByKind[kind];
     try {
       await pace('arctic');
@@ -322,9 +431,6 @@ export async function collectFullHistory({
     } catch (error) {
       if (error.name === 'AbortError' || String(error.message).startsWith('Safety stop:')) throw error;
       report.sources['arctic-shift'].warnings.push(`${kind} whole-range yearly aggregate failed; retrying by year: ${error.message}`);
-      // The aggregate endpoint can time out on high-volume authors. Retry in
-      // date-bounded year windows, which the API documentation recommends for
-      // expensive user queries. A failed diagnostic does not stop retrieval.
       for (const window of yearWindows(kindBounds.after, kindBounds.before)) {
         try {
           await pace('arctic');
@@ -372,13 +478,23 @@ export async function collectFullHistory({
     } catch (error) {
       if (error.name === 'AbortError' || String(error.message).startsWith('Safety stop:')) throw error;
       report.sources['arctic-shift'].errors.push(`${kind} ${subreddit || 'global'} descending ${Math.floor(low)}-${Math.ceil(high)}: ${error.message}`);
+      if (isNetworkFailure(error)) {
+        arcticKindsAvailable[kind] = false;
+        report.sources['arctic-shift'].enabled = false;
+        report.sourceHealth['arctic-shift'] = { status: 'network-or-cors-failure', checkedAt: new Date().toISOString(), error: error.message };
+      }
     }
-    try {
+    if (arcticKindsAvailable[kind]) try {
       ascCount = await arcticQuery(kind, low, high, 'asc', subreddit);
       ascOk = true;
     } catch (error) {
       if (error.name === 'AbortError' || String(error.message).startsWith('Safety stop:')) throw error;
       report.sources['arctic-shift'].errors.push(`${kind} ${subreddit || 'global'} ascending ${Math.floor(low)}-${Math.ceil(high)}: ${error.message}`);
+      if (isNetworkFailure(error)) {
+        arcticKindsAvailable[kind] = false;
+        report.sources['arctic-shift'].enabled = false;
+        report.sourceHealth['arctic-shift'] = { status: 'network-or-cors-failure', checkedAt: new Date().toISOString(), error: error.message };
+      }
     }
     const failed = !descOk || !ascOk;
     if (!descOk && !ascOk) return { saturated: false, failed: true };
@@ -413,38 +529,107 @@ export async function collectFullHistory({
     if (pullpushDisabled || high <= low || depth > config.maxDepth) return;
     abortIfNeeded(signal);
     const counts = [];
+    let directionSaturated = false;
+
     for (const sort of ['desc', 'asc']) {
-      const key = makeQueryKey('pullpush', kind, low, high, sort);
-      if (completedQueries.has(key)) {
-        counts.push(queryCounts.get(key) || 0);
+      const baseKey = makeQueryKey('pullpush', kind, low, high, sort);
+      if (completedQueries.has(baseKey)) {
+        counts.push(queryCounts.get(baseKey) || 0);
         continue;
       }
-      try {
-        await pace('pullpush');
-        countRequest('pullpush');
-        const rows = await fetchPullPushPage({ kind, author, after: low, before: high, sort, signal, fetchImpl });
-        await emitRows(rows, kind, 'pullpush', `pullpush:${sort}`);
-        completedQueries.add(key);
-        queryCounts.set(key, rows.length);
-        await publishCheckpoint(false);
-        counts.push(rows.length);
-      } catch (error) {
-        if (error.name === 'AbortError' || String(error.message).startsWith('Safety stop:')) throw error;
-        pullpushDisabled = true;
-        report.sources.pullpush.enabled = false;
-        report.sources.pullpush.errors.push(error.message);
-        return;
+
+      let queryAfter = low;
+      let queryBefore = high;
+      let boundaryTimestamp = null;
+      let boundaryIds = new Set();
+      let directionRows = 0;
+      let hitPageCap = false;
+      const maxPages = config.maxPullPushPagesPerShard || 12;
+
+      for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+        try {
+          await pace('pullpush');
+          countRequest('pullpush');
+          const rows = await fetchPullPushPage({
+            kind, author, after: queryAfter, before: queryBefore, sort,
+            excludeIds: [...boundaryIds], signal, fetchImpl,
+          });
+          report.sourceHealth.pullpush = { status: 'reachable', checkedAt: new Date().toISOString(), error: null };
+          const ordered = [...rows].sort((a, b) => {
+            const delta = dateOf(a) - dateOf(b);
+            return sort === 'desc' ? -delta : delta;
+          });
+          await emitRows(ordered, kind, 'pullpush', `pullpush:${sort}:page-${pageIndex + 1}`);
+          directionRows += rows.length;
+
+          if (rows.length < 100) break;
+
+          const times = ordered.map(dateOf).filter((value) => value > 0);
+          if (!times.length) {
+            hitPageCap = true;
+            report.unresolvedWindows.push({ source: 'pullpush', kind, after: low, before: high, reason: 'full page had no usable timestamps for continuation' });
+            break;
+          }
+          const nextBoundary = sort === 'desc' ? Math.min(...times) : Math.max(...times);
+          const idsAtBoundary = ordered
+            .filter((row) => dateOf(row) === nextBoundary)
+            .map((row) => String(row.id || row.name || '').replace(/^t[13]_/, ''))
+            .filter(Boolean);
+          if (!idsAtBoundary.length) {
+            hitPageCap = true;
+            report.unresolvedWindows.push({ source: 'pullpush', kind, after: low, before: high, reason: 'full page boundary did not contain usable item IDs' });
+            break;
+          }
+
+          if (boundaryTimestamp === nextBoundary) {
+            const previousSize = boundaryIds.size;
+            for (const id of idsAtBoundary) boundaryIds.add(id);
+            if (boundaryIds.size === previousSize) {
+              hitPageCap = true;
+              report.unresolvedWindows.push({ source: 'pullpush', kind, after: low, before: high, reason: 'exclude_ids did not advance a repeated timestamp boundary' });
+              break;
+            }
+          } else {
+            boundaryTimestamp = nextBoundary;
+            boundaryIds = new Set(idsAtBoundary);
+          }
+
+          // PullPush date bounds are inclusive. Re-query at the last timestamp
+          // while excluding IDs already returned at that exact second. Any newly
+          // returned older/newer timestamp advances the boundary on the next pass.
+          if (sort === 'desc') queryBefore = boundaryTimestamp;
+          else queryAfter = boundaryTimestamp;
+
+          if (pageIndex === maxPages - 1) hitPageCap = true;
+        } catch (error) {
+          if (error.name === 'AbortError' || String(error.message).startsWith('Safety stop:')) throw error;
+          pullpushDisabled = true;
+          report.sources.pullpush.enabled = false;
+          report.sources.pullpush.errors.push(error.message);
+          report.sourceHealth.pullpush = {
+            status: isNetworkFailure(error) ? 'network-or-cors-failure' : 'endpoint-error',
+            checkedAt: new Date().toISOString(), error: error.message,
+          };
+          return;
+        }
       }
+
+      if (hitPageCap) directionSaturated = true;
+      completedQueries.add(baseKey);
+      queryCounts.set(baseKey, directionRows);
+      await publishCheckpoint(false);
+      counts.push(directionRows);
     }
-    if (Math.max(0, ...counts) >= 100) {
+
+    if (directionSaturated) {
       const span = high - low;
-      if (span <= MIN_SHARD_SECONDS) {
-        report.unresolvedWindows.push({ source: 'pullpush', kind, after: low, before: high, reason: 'saturated at minimum time resolution' });
-        return;
+      if (span > MIN_SHARD_SECONDS && depth < config.maxDepth) {
+        const mid = Math.floor((low + high) / 2);
+        await scanPullPushWindow(kind, low, mid + 1, depth + 1);
+        await scanPullPushWindow(kind, mid - 1, high, depth + 1);
+      } else {
+        report.unresolvedWindows.push({ source: 'pullpush', kind, after: low, before: high, reason: 'saturated at minimum time resolution or page safety cap' });
       }
-      const mid = Math.floor((low + high) / 2);
-      await scanPullPushWindow(kind, low, mid + 1, depth + 1);
-      await scanPullPushWindow(kind, mid - 1, high, depth + 1);
     }
   }
 
@@ -454,6 +639,10 @@ export async function collectFullHistory({
     comment: yearWindows(boundsByKind.comment.after, boundsByKind.comment.before),
   };
   for (const kind of ['post', 'comment']) {
+    if (!arcticKindsAvailable[kind]) {
+      report.sources['arctic-shift'].warnings.push(`${kind} scans skipped because that Arctic Shift stream was unavailable during preflight.`);
+      continue;
+    }
     for (const window of yearsByKind[kind]) {
       abortIfNeeded(signal);
       const startCount = maps[kind].size;
@@ -534,8 +723,17 @@ export async function collectFullHistory({
     comments: maps.comment.size,
     uniqueRecords: maps.post.size + maps.comment.size,
   };
+  report.sourceLineage = {
+    arcticShiftAndPullPushAreSameArchiveFamily: true,
+    note: 'Arctic Shift, PullPush, and the Hugging Face Arctic mirror are Pushshift-derived and are not counted as independent corroboration.',
+  };
+  report.independentSourceFamiliesObserved = [...new Set([...maps.post.values(), ...maps.comment.values()]
+    .flatMap((row) => row.__sourceFamilies || []))].filter((family) => family !== 'pushshift-derived');
   const searchErrors = report.sources['arctic-shift'].errors.filter((entry) => /descending|ascending|subreddit discovery/i.test(entry));
-  report.scanComplete = searchErrors.length === 0 && report.unresolvedWindows.length === 0;
+  report.scanComplete = searchErrors.length === 0
+    && report.unresolvedWindows.length === 0
+    && (arcticKindsAvailable.post || arcticKindsAvailable.comment)
+    && (!pullpushDisabled || report.sources.pullpush.requests === 0);
   report.checkpoint = {
     fingerprint: checkpointFingerprint,
     completedQueries: completedQueries.size,

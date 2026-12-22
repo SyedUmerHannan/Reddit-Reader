@@ -1,4 +1,4 @@
-/** Network clients for Reddit Reader 3.0. */
+/** Network clients for Reddit Reader 3.1. */
 
 import { normalizeApiResponse } from './core.js';
 
@@ -132,7 +132,7 @@ export function rowsFromResponse(json) {
  * no retry middleware. This keeps the quick path as small as possible and
  * avoids coupling it to the more complex Full-mode client.
  */
-export async function fetchFastArcticPage({ kind, author, fetchImpl = globalThis.fetch }) {
+export async function fetchFastArcticPage({ kind, author, signal, fetchImpl = globalThis.fetch }) {
   if (typeof fetchImpl !== 'function') {
     throw new Error('Fetch is unavailable in this browser.');
   }
@@ -147,9 +147,9 @@ export async function fetchFastArcticPage({ kind, author, fetchImpl = globalThis
   let response;
   try {
     // Match the original Reddit Reader request shape exactly.
-    response = await fetchImpl(url, {
-      headers: { Accept: 'application/json' },
-    });
+    const init = { headers: { Accept: 'application/json' } };
+    if (signal) init.signal = signal;
+    response = await fetchImpl(url, init);
   } catch (error) {
     const detail = error?.message || 'The browser blocked or could not complete the request.';
     const wrapped = new Error(
@@ -171,10 +171,22 @@ export async function fetchFastArcticPage({ kind, author, fetchImpl = globalThis
   }
   if (!response.ok) {
     const detail = messageFromBody(json) || raw.slice(0, 300);
-    throw new Error(`Arctic Shift ${kind} request failed (HTTP ${response.status})${detail ? `: ${detail}` : ''}`);
+    const error = new Error(`Arctic Shift ${kind} request failed (HTTP ${response.status})${detail ? `: ${detail}` : ''}`);
+    error.status = response.status;
+    throw error;
   }
   if (json == null) throw new Error(`Arctic Shift returned an empty ${kind} response.`);
   return rowsFromResponse(json);
+}
+
+export function classifySourceError(error) {
+  const message = String(error?.message || error || 'Unknown source error');
+  if (/failed to fetch|network|cors|dns|name not resolved|connection|could not reach|timed out|timeout/i.test(message)) return 'network-or-cors';
+  const status = Number(error?.status || message.match(/HTTP\s*(\d{3})/i)?.[1] || message.match(/\((\d{3})\)/)?.[1]);
+  if (status === 429) return 'rate-limited';
+  if (status >= 500) return 'server-error';
+  if (status >= 400) return 'http-error';
+  return 'unknown-error';
 }
 
 export async function fetchArcticPage({ kind, author, after = null, before = null, sort = 'desc', subreddit = null, limit = 'auto', signal, onRetry, fetchImpl }) {
@@ -192,13 +204,17 @@ export async function fetchArcticPage({ kind, author, after = null, before = nul
   return rowsFromResponse(json);
 }
 
-export async function fetchPullPushPage({ kind, author, after = null, before = null, sort = 'desc', subreddit = null, signal, fetchImpl }) {
+export async function fetchPullPushPage({ kind, author, after = null, before = null, sort = 'desc', subreddit = null, excludeIds = [], signal, fetchImpl }) {
   // PullPush's documented legacy routes are /topic for submissions and /comment for comments.
+  // exclude_ids allows a caller to advance across multiple records sharing the same
+  // inclusive timestamp boundary without skipping the remaining IDs at that second.
   const endpoint = kind === 'post' ? '/topic' : '/comment';
   const params = new URLSearchParams({ author, size: '100', sort, sort_type: 'created_utc' });
   if (after != null) params.set('after', String(Math.floor(after)));
   if (before != null) params.set('before', String(Math.ceil(before)));
   if (subreddit) params.set('subreddit', subreddit);
+  const excluded = [...new Set((Array.isArray(excludeIds) ? excludeIds : String(excludeIds || '').split(',')).map((id) => String(id).trim()).filter(Boolean))];
+  if (excluded.length) params.set('exclude_ids', excluded.join(','));
   const json = await requestJson(`${PULLPUSH_API}${endpoint}?${params}`, {
     signal, fetchImpl, maxRetries: 1, timeoutMs: 30000,
   });

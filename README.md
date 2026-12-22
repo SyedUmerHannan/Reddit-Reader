@@ -1,29 +1,62 @@
-# Reddit Reader 3.0.2
+# Reddit Reader 3.1.1
 
-A minimalist Reddit archive reader with two retrieval modes: **Fast** for a quick recent sample and **Full** for the broader multi-route historical scan. Fast is selected by default. Both modes merge records by Reddit ID and save retrieved records locally.
+A minimalist Reddit archive reader with two retrieval modes: **Fast** (selected by default) and **Full**. The app keeps records locally, tracks source provenance, supports supplementary archive routes, and can create restorable profile backups.
 
-A minimalist Reddit archive reader with two retrieval modes: **Fast** for a quick recent sample and **Full** for the broader multi-route historical scan. Fast is selected by default. Both modes merge records by Reddit ID and save retrieved records locally.
+## What the two modes do
 
-## What the full run does
+- **Fast** requests one newest page of up to 100 posts and one newest page of up to 100 comments from Arctic Shift. If a stream fails or returns no rows, it tries PullPush as a best-effort historical fallback. PullPush shares Pushshift-derived lineage with Arctic Shift, so this is service redundancy, not independent corroboration.
+- **Full** discovers provider metadata and active subreddits, performs independent UTC time-window retrieval in ascending and descending order, subdivides dense windows, reconciles records by Reddit ID, checkpoints completed query shards, and attempts a supplementary PullPush historical scan where applicable. PullPush paging uses its documented inclusive-boundary `exclude_ids` method to continue across multiple records sharing a timestamp, with a per-shard safety cap and subdivision for unresolved dense ranges.
 
-1. **Profile discovery** — requests Arctic Shift's best-effort user index and discovers communities associated with the author.
-2. **Temporal sharding** — divides the available history into independent UTC-year windows instead of relying on one moving `before` cursor.
-3. **Bidirectional retrieval** — queries each window in ascending and descending order and reconciles the returned records by Reddit ID.
-4. **Adaptive subdivision** — splits dense date windows into smaller overlapping windows. At the minimum time resolution, it attempts subreddit-scoped queries where communities are known and records unresolved dense windows in diagnostics.
-5. **Subreddit fan-out** — uses the provider's interaction endpoint, including date-scoped discovery where a yearly count discrepancy or an unresolved query suggests a gap. Community fan-out is a supplement, not a proof of exhaustive community discovery.
-6. **Supplementary historical source** — attempts PullPush's `/topic` and `/comment` routes for dates through 2025-05-20. This is best-effort and may fail because of provider availability, CORS, rate limits, or source coverage.
-7. **Reconciliation and checkpoints** — merges duplicate IDs, keeps source/route provenance, and writes newly found or enriched records to IndexedDB.
-8. **Coverage diagnostics** — requests yearly activity aggregates. If a whole-range aggregate fails or times out, it retries with year-bounded aggregate queries; the live API returns year-boundary timestamps in UTC that the parser normalizes to the corresponding calendar year.
-9. **Diagnostics** — records yearly aggregate comparisons, request counts, source errors/warnings, discovered subreddits, and unresolved windows.
+Both modes preserve existing local records if a provider fails. The app never interprets a network error as an empty archive.
 
-## Important limitations
+## Source model and independence
 
-- No archive provider is a complete record of all Reddit activity. Content that was not collected, was deleted before collection, or is no longer available cannot be recovered by this app.
-- Provider indexes and aggregate counts may be stale, and the app treats them as diagnostics rather than ground truth.
-- The API uses timestamp filters rather than a documented unique continuation token. Bidirectional queries and date sharding reduce dependence on one cursor but cannot guarantee recovery of a timestamp bucket that exceeds a provider's result cap.
-- A scan that finishes without unresolved windows means the configured retrieval routes completed. It does **not** prove the account's complete Reddit history was recovered.
-- PullPush is an optional historical source. If it cannot be reached from the browser, the Arctic Shift results are retained and the failure is shown in diagnostics.
-- The browser does not automatically download Reddit-wide monthly dumps. Bulk dump extraction is a separate offline workflow described below.
+The app intentionally distinguishes data sources from independent data lineages:
+
+| Source | Use | Independent lineage? |
+|---|---|---|
+| Arctic Shift API | Main structured historical search | No; Pushshift-derived archive family |
+| Arctic Shift monthly dumps | Bulk/offline recovery | No; same archive family |
+| PullPush API | Supplementary historical fallback | No; overlapping Pushshift-derived archive lineage |
+| Hugging Face `open-index/arctic` Parquet | Query selected months without the Arctic Shift API | No; repackaged Arctic Shift/Pushshift data; work-in-progress monthly coverage |
+| Reddit Data API | Optional ID-status verification of currently accessible objects | Yes; Reddit primary source, requires explicit approval/OAuth |
+| Internet Archive Wayback Machine | Optional check for archived permalink snapshots | Yes; web-capture source, but snapshot presence does not prove exact record text |
+
+**Do not count Arctic Shift + PullPush + Hugging Face as three independent confirmations.** They are different access routes to overlapping Pushshift-derived material. The source catalog in diagnostics records this lineage explicitly.
+
+## Local archive and backup
+
+Retrieved and imported records are stored in IndexedDB under the current site origin, along with provenance, verification metadata, and retrieval checkpoints. The app requests persistent browser storage where supported; the browser may deny the request or later clear data under storage pressure. IndexedDB is not a cloud backup.
+
+For durable backups:
+
+1. Open Reddit Reader over HTTPS (for example, GitHub Pages) or `localhost` in Edge/Chrome.
+2. Click **Set backup folder** and select a local folder. A Google Drive for desktop or OneDrive-synced folder can be selected if it appears as a normal local folder.
+3. Grant write access. After successful retrievals and imports, the app writes `latest` and dated ZIP backups to that folder.
+4. Use **Backup ZIP** for a manual download at any time.
+
+The folder backup uses the browser File System Access API. It does not authenticate to Google Drive or upload through a Google API; synchronization is performed by the desktop sync client. For browsers without directory access, download Backup ZIP manually.
+
+Backup ZIPs contain `manifest.json`, `profile.json`, `posts.jsonl`, `comments.jsonl`, `diagnostics.json`, and checksums. The app verifies ZIP entry CRCs and SHA-256 checksums when supported. It can restore its own STORE-method backups and standard DEFLATE ZIPs from the Python extractors. Keep an additional copy outside the browser profile.
+
+## Automatic fallback behaviour
+
+### Fast
+
+1. Request posts and comments from Arctic Shift.
+2. If a stream fails or returns an empty response, query the corresponding PullPush endpoint.
+3. Preserve older local records even if both online sources fail.
+4. Save newly acquired records and source provenance locally.
+
+### Full
+
+1. Check Arctic Shift user index and post/comment endpoints.
+2. If Arctic Shift is unreachable, skip its expensive scans rather than repeatedly issuing doomed requests.
+3. Attempt PullPush historical queries where the configured historical range applies.
+4. Preserve any records retrieved from either source and report failed routes in diagnostics.
+5. For broader recovery, import a bulk extraction created from Arctic Shift dumps or the Hugging Face Parquet mirror.
+
+The browser does not automatically download Reddit-wide multi-terabyte dumps. Bulk fallback is an explicit offline/Colab workflow because those files are too large and source-month coverage needs inspection.
 
 ## Run locally
 
@@ -34,27 +67,15 @@ npm install
 npm run serve
 ```
 
-Open the local URL printed by the server (normally `http://127.0.0.1:4173`). ES modules require HTTP rather than opening `index.html` directly.
+Open the local URL printed by the server (normally `http://127.0.0.1:4173`). ES modules require HTTP; do not open `index.html` directly from the filesystem.
 
-## Use
+## Arctic Shift monthly dump extraction
 
-Enter a Reddit username or profile URL. Choose **Fast** or **Full** directly below the username field, then submit. **Fast** is selected by default and retrieves one newest page of up to 100 posts and one newest page of up to 100 comments from Arctic Shift. It deliberately skips profile discovery, subreddit fan-out, temporal sharding, yearly aggregate checks, and PullPush. **Full** runs the complete multi-route historical workflow described above. The submit button label updates to match the selected mode.
+Arctic Shift publishes monthly `.zst` / `.zst_blocks` Reddit-wide files and a user/subreddit download tool. Download only the months/files you need; individual global monthly files can be very large.
 
-Filtering, sorting, record tabs, JSON/CSV export, and diagnostics export are available after retrieval. The optional **Import bulk results** control imports output from the offline dump extractor. Full-mode query windows and records are checkpointed in the same browser.
-
-The app uses conservative request pacing. Do not repeatedly restart the same retrieval or open many copies of the app against the same provider.
-
-## Bulk archive extraction (Google Colab or local Python)
-
-Arctic Shift publishes monthly compressed Reddit dumps for large-scale processing. These files contain activity across Reddit and may be very large. Download only the months that you intend to process.
-
-### Obtain source files
-
-- User/subreddit download tool: https://arctic-shift.photon-reddit.com/download-tool
-- Official monthly dump links: https://github.com/ArthurHeitmann/arctic_shift/blob/master/download_links.md
-- Arctic Shift repository: https://github.com/ArthurHeitmann/arctic_shift
-
-### Local command
+- [Arctic Shift user download tool](https://arctic-shift.photon-reddit.com/download-tool)
+- [Arctic Shift download links](https://github.com/ArthurHeitmann/arctic_shift/blob/master/download_links.md)
+- [Arctic Shift repository](https://github.com/ArthurHeitmann/arctic_shift)
 
 Install the decoder:
 
@@ -62,7 +83,7 @@ Install the decoder:
 python -m pip install zstandard
 ```
 
-Run the extractor against a folder containing downloaded `.zst`, `.zst_blocks`, `.jsonl` or `.ndjson` files:
+Extract selected dump files:
 
 ```bash
 python tools/bulk_extract.py \
@@ -73,20 +94,96 @@ python tools/bulk_extract.py \
   --zip
 ```
 
-`--kind auto` uses common `RS_`/`RS-` names for posts and `RC_`/`RC-` names for comments. If names do not identify the data type, use `--kind posts` or `--kind comments` for an individual file. Repeat `--input` to select multiple files. Optional `--after` and `--before` parameters accept epoch seconds or ISO dates.
+The JSON and ZIP outputs are both importable. The ZIP contains a Reddit Reader backup manifest and `posts.jsonl` / `comments.jsonl`, not just the extraction script's raw log. It is DEFLATE-compressed and the app's restore reader supports it.
 
-The extractor streams Zstandard decompression and newline-delimited JSON parsing. It does not unpack full compressed dumps first. It retains matched records in memory and creates an importable JSON output. Very large profiles can still require substantial Colab RAM because the final output is held as one JSON document.
+`--kind auto` uses common `RS_`/`RS-` names for submissions and `RC_`/`RC-` names for comments. If a filename is ambiguous, use `--kind posts` or `--kind comments`. Repeat `--input` for multiple files. `--after` and `--before` accept epoch seconds or ISO dates. The extractor streams Zstandard decompression and newline-delimited JSON parsing, although matched records are retained in memory to construct the final profile archive.
 
-### Colab notebook
+### Google Colab notebook
 
-Open `bulk_extract_colab.ipynb` in Google Colab. It mounts Drive, installs `zstandard`, writes the exact bundled extractor, and runs it against `MyDrive/RedditReader/dumps`. Download the relevant dump files first and put them in that folder. The notebook is a convenience wrapper; it does not fetch monthly dumps automatically.
+Open `bulk_extract_colab.ipynb` in Google Colab. It mounts Drive, installs `zstandard`, writes the exact bundled extractor, and creates a JSON export plus a restorable ZIP. Download the monthly files first and place them in `MyDrive/RedditReader/dumps`; the notebook does not download Reddit-wide archives automatically.
 
-## Exports
+## Hugging Face Parquet mirror extraction
 
-- **JSON** includes source and route provenance.
-- **CSV** includes a `sources` column.
-- **Diagnostics** includes provider metadata, yearly aggregate comparisons, source errors, request counts, checkpoints, and unresolved windows.
-- **Import bulk results** merges offline-extracted records using Reddit IDs.
+The public [Arctic Shift Parquet mirror](https://huggingface.co/datasets/Dk587/arctic) provides selected monthly comment/submission Parquet shards. Its dataset card identifies the material as converted Arctic Shift/Pushshift dumps and reports incomplete month/type processing. It is therefore a useful alternative hosting route, **not an independent archive and not a complete mirror**. The extractor explicitly reports missing month/type pairs rather than interpreting them as zero activity.
+
+Install dependencies:
+
+```bash
+python -m pip install duckdb huggingface_hub
+```
+
+Extract only selected months (repeat `--month`):
+
+```bash
+python tools/hf_parquet_extract.py \
+  --author CornBreadEarL84 \
+  --month 2016-06 --month 2016-07 --month 2020-03 \
+  --kind both \
+  --output ./reddit-reader-CornBreadEarL84-hf.zip
+```
+
+Or select a date interval:
+
+```bash
+python tools/hf_parquet_extract.py \
+  --author CornBreadEarL84 --after 2016-01 --before 2018-01 \
+  --kind both --output ./reddit-reader-CornBreadEarL84-hf.zip
+```
+
+The default dataset ID is `open-index/arctic`, as used by the dataset documentation. A Hugging Face token can be supplied in `HF_TOKEN` when needed. The tool downloads only requested month/type shards, filters by exact username in DuckDB, fetches result rows in bounded batches, and writes an importable ZIP with per-month coverage status. Review `coverage` in its manifest before assuming a time range is complete. The bundled `hf_parquet_extract_colab.ipynb` provides the same workflow from Google Colab and writes directly to Drive.
+
+## Independent verification tools
+
+These tools are optional command-line workflows. They create verification JSON files that can be imported through **Import bulk results** after the profile is loaded. They store ID/status or URL snapshot metadata, not a second copy of Reddit content.
+
+### Internet Archive / Wayback URL snapshot check
+
+```bash
+python -m pip install requests
+python tools/verify_wayback.py \
+  --input reddit-reader-CornBreadEarL84-latest.zip \
+  --output wayback-verification.json \
+  --limit 100
+```
+
+Use `--limit 0` to check all records. A result of `archived` means the permalink has at least one indexed CDX snapshot. It does **not** prove that the snapshot text exactly matches the archived record or that the record remains available on Reddit. A lack of a CDX capture is not proof that the Reddit item never existed.
+
+### Reddit official Data API ID-status check
+
+This is deliberately opt-in. Current Reddit policy requires explicit approval before accessing Reddit data through its services; an OAuth token alone is not a substitute for approval. Use only an approved application, truthful User-Agent, the access details Reddit issued, and the applicable retention/removal rules. Do not use this script without that approval.
+
+If approved, install `requests`, set your token and User-Agent in the local environment, and run:
+
+```bash
+python -m pip install requests
+export REDDIT_ACCESS_TOKEN='YOUR_APPROVED_OAUTH_TOKEN'
+export REDDIT_USER_AGENT='script:reddit-reader-verifier:v1.0 (by /u/YOUR_ACCOUNT)'
+python tools/verify_reddit_api.py \
+  --input reddit-reader-CornBreadEarL84-latest.zip \
+  --output reddit-api-verification.json
+```
+
+The script queries `/api/info` for known IDs and records only `present-now`, `present-but-removed-or-deleted`, `not-returned`, or `verification-error` status metadata. `not-returned` is not proof of deletion. It intentionally does not retain text returned by Reddit. Follow Reddit's current [Responsible Builder Policy](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy), [Data API Terms](https://redditinc.com/policies/data-api-terms), and [Data API removal guidance](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki).
+
+## Exports and imports
+
+- **JSON / CSV** export the current filtered/sorted view.
+- **Diagnostics JSON** includes source health, source lineage, provider index estimates, year aggregates, checkpoints, storage estimate and unresolved windows.
+- **Backup ZIP** exports all currently loaded records for the profile, with provenance and checksums.
+- **Import bulk results** accepts JSON or Reddit Reader backup ZIPs, including Arctic Shift dump output and Hugging Face Parquet output.
+- **Verification JSON** from the Wayback or approved Reddit API script adds verification metadata to matching locally stored IDs.
+
+## Important limitations
+
+- No archive provider is a complete record of all Reddit activity. Content never captured by an archive cannot be recovered from that archive.
+- Arctic Shift provider indexes and aggregate counts may be stale and are not ground truth.
+- Arctic Shift uses timestamp filters rather than a documented unique continuation token. Bidirectional queries and date sharding reduce dependence on one cursor but cannot guarantee recovery of a timestamp bucket larger than the provider result cap.
+- PullPush is a best-effort historical fallback with overlapping Pushshift-derived lineage. It is not independent confirmation and may be unavailable or incomplete. Its inclusive timestamp pagination uses `exclude_ids` for IDs already returned at the boundary; the implementation caps pages per shard and marks unresolved windows rather than claiming completeness. See the [PullPush API documentation](https://www.pullpush.io/) and [pagination guidance](https://forum.pullpush.io/?page=3).
+- Hugging Face `open-index/arctic` is a partial repackaging of Arctic Shift/Pushshift dumps. Missing month/type pairs are unknown coverage, not zero user activity.
+- Wayback verifies URL snapshot presence only. It does not establish exact record content.
+- Reddit Data API access requires explicit Reddit approval and compliance with current policies. Do not put OAuth secrets in this static browser app.
+- IndexedDB is local to this browser origin. Use Backup ZIP or configure a local synced backup folder; browser storage can be cleared or quota-limited.
+- A successful configured scan means the selected routes completed, not that the user's complete Reddit history was recovered.
 
 ## Tests
 
@@ -94,9 +191,10 @@ Open `bulk_extract_colab.ipynb` in Google Colab. It mounts Drive, installs `zsta
 npm test
 npm run test:e2e
 npm run test:all
+python -m py_compile tools/*.py
 ```
 
-Unit tests use mocked API responses and validate request construction, source parsing, adaptive subdivision, bidirectional collection, source failure isolation, deduplication, checkpoint resume, rendering helpers, and exports. Browser tests also use mocked APIs; they do not establish live-provider completeness.
+Unit tests cover API URL construction, source health/error handling, chronological retrieval, adaptive subdivision, checkpoint resume, ID reconciliation, source lineage, ZIP creation/restore (including DEFLATE), and exports. E2E tests use mocked APIs and do not establish live-provider completeness.
 
 ## Project structure
 
@@ -109,12 +207,16 @@ Reddit-Reader/
 ├── retrieval-engine.js
 ├── core.js
 ├── storage.js
-├── tools/bulk_extract.py
+├── backup.js
+├── zip.js
+├── source-catalog.js
 ├── bulk_extract_colab.ipynb
+├── hf_parquet_extract_colab.ipynb
+├── tools/
+│   ├── bulk_extract.py
+│   ├── hf_parquet_extract.py
+│   ├── verify_wayback.py
+│   └── verify_reddit_api.py
 ├── tests/
 └── e2e/
 ```
-
-## 3.0.2 Fast-mode network compatibility fix
-
-Fast mode now uses a dedicated transport matching the original working reader: a plain GET to the existing Arctic Shift posts/comments search endpoints, `author`, `limit=100`, and `sort=desc`, with only the `Accept: application/json` header. It does not add a `fields` projection, retry wrapper, nested timeout `AbortController`, or Full-mode network middleware. Network failures include the request endpoint to help distinguish provider/network/CORS failures from HTTP errors.

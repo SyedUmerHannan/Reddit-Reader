@@ -207,10 +207,23 @@ def main() -> int:
 
     if args.zip:
         zip_path = output.with_suffix(".zip")
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.write(output, arcname=output.name)
-            archive.writestr("manifest.json", json.dumps({k: v for k, v in stats.items()}, indent=2))
-        print(f"Wrote {zip_path}", flush=True)
+        manifest = {
+            "application": "Reddit Reader Arctic Shift dump extractor",
+            "format": "reddit-reader-profile-backup-v1",
+            "username": author,
+            "source": "Arctic Shift monthly dumps",
+            "sourceFamily": "pushshift-derived",
+            "lineageNote": "Arctic Shift/Pushshift archive data; not independent from Arctic Shift API or Hugging Face Arctic mirror.",
+            "exportedAt": datetime.now(timezone.utc).isoformat(),
+            "counts": {"posts": len(posts), "comments": len(comments), "uniqueRecords": len(posts) + len(comments)},
+            "extraction": stats,
+        }
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+            archive.writestr("posts.jsonl", "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in posts.values()))
+            archive.writestr("comments.jsonl", "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in comments.values()))
+            archive.writestr("extraction.json", json.dumps(stats, ensure_ascii=False, indent=2))
+        print(f"Wrote importable Reddit Reader backup ZIP: {zip_path}", flush=True)
     return 0
 
 
