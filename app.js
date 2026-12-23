@@ -1,4 +1,4 @@
-/** Reddit Reader 3.1.1 — Fast and Full archive retrieval modes with source fallback and local backups. */
+/** Reddit Reader 3.1.2 — Fast and Full archive retrieval modes with source fallback and local backups. */
 
 'use strict';
 
@@ -575,7 +575,7 @@ function exportRecords(format) {
 function exportDiagnostics() {
   const payload = {
     application: 'Reddit Reader',
-    version: '3.1.1',
+    version: '3.1.2',
     retrievalMode: state.runReport?.mode || 'unknown',
     exportedAt: new Date().toISOString(),
     username: state.user,
@@ -732,7 +732,7 @@ async function buildCurrentBackupBytes() {
   });
 }
 
-async function writeAutoBackup({ allowPermissionPrompt = false } = {}) {
+async function writeAutomaticBackup({ allowPermissionPrompt = false } = {}) {
   if (!state.user || (!state.posts.items.length && !state.comments.items.length)) return false;
   let handle;
   try { handle = await getSetting('backupDirectory'); }
@@ -763,7 +763,7 @@ async function exportBackupZip({ promptFolder = false, download = true } = {}) {
   try {
     const bytes = await buildCurrentBackupBytes();
     if (download) downloadBlob(backupFileName(state.user, new Date().toISOString().replace(/[:.]/g, '-')), 'application/zip', bytes);
-    const saved = await writeAutoBackup({ allowPermissionPrompt: promptFolder });
+    const saved = await writeAutomaticBackup({ allowPermissionPrompt: promptFolder });
     updateStatus(saved ? 'Backup ZIP exported and written to your selected backup folder.' : 'Backup ZIP exported. Local IndexedDB remains the working archive; automatic folder backup is not currently authorized.');
   } catch (error) {
     updateStatus(`Could not create backup ZIP: ${error.message}`);
@@ -781,7 +781,7 @@ async function configureBackupFolder() {
     if (permission !== 'granted') throw new Error('Write permission was not granted.');
     await setSetting('backupDirectory', handle);
     state.backupFolderReady = true;
-    const saved = await writeAutoBackup({ allowPermissionPrompt: true });
+    const saved = await writeAutomaticBackup({ allowPermissionPrompt: true });
     updateStatus(saved ? 'Automatic backups enabled. A latest and dated ZIP were written to the selected folder.' : 'Backup folder saved, but the first backup could not be written.');
   } catch (error) {
     if (error.name === 'AbortError') return;

@@ -1,4 +1,8 @@
-# Reddit Reader 3.1.1
+# Reddit Reader 3.1.2
+
+## 3.1.2 hotfix
+
+Fixed a runtime naming mismatch in the automatic-backup path. Fast search, Full retrieval, archive import, manual backup export, and backup-folder setup now call the same declared `writeAutomaticBackup` function. When no backup folder is configured or permission is not granted, the automatic write safely skips without stopping retrieval. Added an application-wiring regression test for this function.
 
 A minimalist Reddit archive reader with two retrieval modes: **Fast** (selected by default) and **Full**. The app keeps records locally, tracks source provenance, supports supplementary archive routes, and can create restorable profile backups.
 
