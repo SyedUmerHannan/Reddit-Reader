@@ -1,4 +1,4 @@
-/** Reddit Reader 3.1.2 — Fast and Full archive retrieval modes with source fallback and local backups. */
+/** Reddit Reader 3.2.0 — local archive, snapshots, collection receipts and import tools. */
 
 'use strict';
 
@@ -18,11 +18,12 @@ import {
   itemId,
   dateOf,
 } from './core.js';
-import { collectFullHistory } from './retrieval-engine.js';
-import { fetchFastArcticPage, fetchPullPushPage, classifySourceError } from './archive-client.js';
-import { loadProfile, saveProfileState, saveRecords, getSetting, setSetting, requestPersistentStorage } from './storage.js';
+import { fetchHistory } from './history.js';
+import { loadProfile, saveProfileState, saveRecords, getSetting, setSetting, requestPersistentStorage, listStoredProfiles, saveSnapshot, listSnapshots, saveSnapshots } from './storage.js';
 import { buildProfileBackupZip, parseReaderBackupZip } from './backup.js';
 import { SOURCE_CATALOG, sourceFamilies } from './source-catalog.js';
+import { createProfileSnapshot, compareSnapshots, summarizeArchive, buildCollectionReceipt } from './archive-history.js';
+import { parseCsvRows, parseJsonLines, normalizeExternalExport } from './importers.js';
 
 const $ = (id) => document.getElementById(id);
 const RENDER_PAGE_SIZE = 200;
@@ -44,6 +45,10 @@ const state = {
   progress: { stage: 'idle', message: '', requests: 0, records: 0 },
   storageInfo: null,
   backupFolderReady: false,
+  snapshots: [],
+  localProfiles: [],
+  lastSnapshot: null,
+  lastSnapshotDiff: null,
 };
 
 function el(tag, className, text) {
@@ -57,21 +62,6 @@ function streamFor(kind) { return kind === 'post' ? state.posts : state.comments
 function updateStatus(message) {
   state.status = message || '';
   $('status').textContent = state.status;
-}
-
-function selectedRetrievalMode() {
-  return $('modeFull')?.checked ? 'full' : 'fast';
-}
-
-function updateModeControls() {
-  const mode = selectedRetrievalMode();
-  $('modeFast').disabled = state.scanRunning;
-  $('modeFull').disabled = state.scanRunning;
-  $('modeFast').closest('.mode-option')?.classList.toggle('selected', mode === 'fast');
-  $('modeFull').closest('.mode-option')?.classList.toggle('selected', mode === 'full');
-  $('runBtn').textContent = state.scanRunning
-    ? 'Retrieving…'
-    : mode === 'full' ? 'Run full retrieval' : 'Run fast search';
 }
 
 function updateProgress(progress = {}) {
@@ -197,7 +187,7 @@ async function persistBatch(kind, newRows) {
       profileMetadata: state.profileMetadata,
       runReport: state.runReport,
       checkpoint: state.checkpoint,
-      engineVersion: 3,
+      engineVersion: 4,
     });
   } catch (error) {
     state.storageAvailable = false;
@@ -228,7 +218,7 @@ function createCard(row) {
   card.append(body ? el('div', 'body', body) : el('div', 'body quiet', 'No text content available.'));
   const foot = el('div', 'itemfoot');
   foot.append(el('span', null, displayScore(row)));
-  const sourceLabels = (row.__sources || []).map((source) => source === 'arctic-shift' ? 'Arctic Shift' : source === 'pullpush' ? 'PullPush' : source);
+  const sourceLabels = (row.__sources || []).map((source) => SOURCE_CATALOG[source]?.label || source);
   if (sourceLabels.length) foot.append(el('span', 'source-label', sourceLabels.join(' + ')));
   const href = validateRedditLink(buildCandidateLink(row, kind));
   if (href) {
@@ -282,13 +272,18 @@ function render() {
   }
 
   $('runBtn').disabled = state.scanRunning;
-  updateModeControls();
+  $('runBtn').textContent = state.scanRunning ? 'Searching…' : 'Search';
   $('cancelBtn').classList.toggle('hidden', !state.scanRunning);
   $('exportJson').disabled = !allItems.length || state.scanRunning;
   $('exportCsv').disabled = !allItems.length || state.scanRunning;
   $('exportDiagnostics').disabled = !state.user || state.scanRunning;
   $('backupZip').disabled = !state.user || (!state.posts.items.length && !state.comments.items.length) || state.scanRunning;
   $('importBulk').disabled = state.scanRunning;
+  $('saveSnapshot').disabled = !state.user || (!state.posts.items.length && !state.comments.items.length) || state.scanRunning;
+  $('compareSnapshots').disabled = !state.user || state.snapshots.length < 2 || state.scanRunning;
+  $('exportReceipt').disabled = !state.user || state.scanRunning;
+  $('exportSnapshotDiff').disabled = !state.lastSnapshotDiff || state.scanRunning;
+  $('archiveSummary').disabled = !state.user || (!state.posts.items.length && !state.comments.items.length);
   $('status').textContent = state.status;
   updateProgress();
 }
@@ -304,246 +299,72 @@ function restoreSaved(saved) {
   state.checkpoint = saved.profile?.checkpoint || null;
 }
 
-async function fetchFastWithFallback(kind, author, signal) {
-  const report = {
-    primary: { source: 'arctic-shift', status: 'not-checked', error: null, records: 0 },
-    fallback: { source: 'pullpush', status: 'not-needed', error: null, records: 0 },
-    rows: [],
-    selectedSource: null,
-  };
-  try {
-    const rows = await fetchFastArcticPage({ kind, author, signal });
-    report.primary.status = 'reachable';
-    report.primary.records = rows.length;
-    if (rows.length) {
-      report.rows = tagSourceRows(rows, 'arctic-shift', `fast:${kind}:desc`);
-      report.selectedSource = 'arctic-shift';
-      return report;
-    }
-    report.primary.status = 'reachable-empty';
-  } catch (error) {
-    if (error.name === 'AbortError') throw error;
-    report.primary.status = classifySourceError(error);
-    report.primary.error = error.message;
-  }
-
-  // PullPush is queried only when Arctic Shift failed or returned no rows.
-  // It shares Pushshift-derived lineage, so this is a fallback route, not an
-  // independent confirmation of the same record.
-  try {
-    const rows = await fetchPullPushPage({ kind, author, sort: 'desc', signal });
-    const matching = rows.filter((row) => !row.author || String(row.author).toLowerCase() === author.toLowerCase());
-    report.fallback.status = matching.length ? 'reachable-with-results' : 'reachable-empty';
-    report.fallback.records = matching.length;
-    report.rows = tagSourceRows(matching, 'pullpush', `fast-fallback:${kind}:desc`);
-    report.selectedSource = matching.length ? 'pullpush' : null;
-  } catch (error) {
-    if (error.name === 'AbortError') throw error;
-    report.fallback.status = classifySourceError(error);
-    report.fallback.error = error.message;
-  }
-  return report;
-}
-
-async function runFastSearch() {
+async function runSearch() {
   if (state.scanRunning) return;
   let author;
   try { author = normalizeUsername($('username').value); }
-  catch (error) { updateStatus(error.message || 'Enter a valid Reddit username.'); return; }
+  catch (error) { updateStatus(error.message); return; }
 
-  const sameProfile = author.toLowerCase() === state.user.toLowerCase();
-  if (!sameProfile) {
-    state.posts = createStream();
-    state.comments = createStream();
-    state.profileMetadata = null;
-    state.runReport = null;
-    state.checkpoint = null;
-  }
-  state.user = author;
-  state.renderLimit = RENDER_PAGE_SIZE;
   state.scanRunning = true;
   state.scanController = new AbortController();
-  state.progress = { stage: 'fast', message: 'Checking primary archive and fallback routes', requests: 0, records: state.posts.items.length + state.comments.items.length };
-  updateStatus('');
-  $('profile').classList.remove('hidden');
-  $('toolbar').classList.remove('hidden');
-  history.replaceState(null, '', `#${encodeURIComponent(author)}`);
-
+  const { signal } = state.scanController;
   try {
-    if (!sameProfile || (!state.posts.items.length && !state.comments.items.length)) {
-      try {
-        const saved = await loadProfile(author);
-        if (saved?.profile) restoreSaved(saved);
-      } catch (error) {
-        state.storageAvailable = false;
-        state.storageWarning = error.message;
-      }
+    // Reuse a saved profile whatever capitalization was typed.
+    const profiles = await listStoredProfiles().catch(() => []);
+    author = profiles.find((p) => p.username.toLowerCase() === author.toLowerCase())?.username || author;
+    if (author.toLowerCase() !== state.user.toLowerCase()) {
+      Object.assign(state, { user: author, posts: createStream(), comments: createStream(), profileMetadata: null, runReport: null, checkpoint: null, snapshots: [], lastSnapshotDiff: null });
+      try { restoreSaved(await loadProfile(author)); }
+      catch (error) { state.storageAvailable = false; state.storageWarning = error.message; }
     }
+    state.renderLimit = RENDER_PAGE_SIZE;
+    state.progress = { stage: 'search', message: 'Searching', requests: 0, records: state.posts.items.length + state.comments.items.length };
+    $('profile').classList.remove('hidden');
+    $('toolbar').classList.remove('hidden');
+    history.replaceState(null, '', `#${encodeURIComponent(author)}`);
+    updateStatus('');
     render();
 
-    const results = await Promise.allSettled(['post', 'comment'].map((kind) => fetchFastWithFallback(kind, author, state.scanController.signal)));
-    const byKind = {};
-    const sourceReport = {
-      'arctic-shift': { requests: 0, records: 0, errors: [], warnings: [] },
-      pullpush: { requests: 0, records: 0, errors: [], warnings: [], enabled: false },
-    };
-    const sourceHealth = {
-      'arctic-shift': { status: 'not-checked', checkedAt: new Date().toISOString(), errors: [] },
-      pullpush: { status: 'not-checked', checkedAt: new Date().toISOString(), errors: [] },
-    };
-
-    for (let index = 0; index < results.length; index += 1) {
-      const kind = index === 0 ? 'post' : 'comment';
-      const result = results[index];
-      state.progress.requests += 1;
-      if (result.status === 'fulfilled') {
-        const outcome = result.value;
-        byKind[kind] = outcome;
-        sourceReport['arctic-shift'].requests += 1;
-        sourceReport['arctic-shift'].records += outcome.primary.records;
-        sourceHealth['arctic-shift'].status = outcome.primary.status;
-        if (outcome.primary.error) sourceHealth['arctic-shift'].errors.push(outcome.primary.error);
-        if (outcome.primary.error) sourceReport['arctic-shift'].errors.push(`${kind}: ${outcome.primary.error}`);
-        if (outcome.primary.status === 'reachable-empty') sourceReport['arctic-shift'].warnings.push(`${kind}: primary archive returned no rows; fallback queried.`);
-        if (outcome.fallback.status !== 'not-needed') {
-          sourceReport.pullpush.enabled = true;
-          sourceReport.pullpush.requests += 1;
-          sourceReport.pullpush.records += outcome.fallback.records;
-          sourceHealth.pullpush.status = outcome.fallback.status;
-          if (outcome.fallback.error) sourceHealth.pullpush.errors.push(outcome.fallback.error);
-          if (outcome.fallback.error) sourceReport.pullpush.errors.push(`${kind}: ${outcome.fallback.error}`);
-        }
-        const merged = mergeIntoStream(kind, outcome.rows);
+    let added = 0;
+    const results = await Promise.allSettled(['post', 'comment'].map((kind) => fetchHistory({
+      kind, author, signal,
+      onWait: () => updateStatus('The archive asked us to slow down. Waiting, then continuing…'),
+      onRows: async (rows, source) => {
+        const merged = mergeIntoStream(kind, tagSourceRows(rows, source, `history:${kind}`));
+        added += merged.added.length;
         await persistBatch(kind, merged.persisted);
-      } else {
-        const message = result.reason?.message || 'Archive request failed.';
-        sourceHealth['arctic-shift'].status = classifySourceError(result.reason);
-        sourceHealth['arctic-shift'].errors.push(message);
-        sourceReport['arctic-shift'].errors.push(`${kind}: ${message}`);
-        streamFor(kind).lastError = message;
-      }
-      state.progress.records = state.posts.items.length + state.comments.items.length;
-      render();
-    }
-
-    const primaryErrors = sourceReport['arctic-shift'].errors.length;
-    const fallbackErrors = sourceReport.pullpush.errors.length;
-    state.runReport = {
-      mode: 'fast',
-      scanComplete: false,
-      requests: state.progress.requests + sourceReport.pullpush.requests,
-      unresolvedWindows: [],
-      sourceHealth,
-      sourceLineage: { arcticShiftAndPullPushSharePushshiftDerivedLineage: true },
-      sources: sourceReport,
-      totals: { posts: state.posts.items.length, comments: state.comments.items.length, uniqueRecords: state.posts.items.length + state.comments.items.length },
-      warnings: [
-        'Fast mode retrieves a bounded newest sample only.',
-        'PullPush is a supplementary Pushshift-derived fallback, not an independent confirmation.',
-        ...(primaryErrors ? ['Arctic Shift failed or returned no rows for at least one stream.'] : []),
-        ...(fallbackErrors ? ['PullPush fallback was unavailable for at least one stream.'] : []),
-      ],
-    };
-    await persistBatch('post', []);
-
-    const freshCount = Object.values(byKind).reduce((sum, item) => sum + (item.rows?.length || 0), 0);
-    const sourceNames = [...new Set(Object.values(byKind).map((item) => item.selectedSource).filter(Boolean))];
-    let message = `Fast search retrieved ${state.posts.items.length.toLocaleString()} saved posts and ${state.comments.items.length.toLocaleString()} saved comments.`;
-    if (!freshCount && (primaryErrors || fallbackErrors)) message += ' No online source responded; previously saved records were preserved.';
-    else message += sourceNames.length ? ` Sources: ${sourceNames.map((x) => SOURCE_CATALOG[x].label).join(', ')}.` : '';
-    updateStatus(message);
-    await writeAutomaticBackup().catch((error) => console.warn('[Reddit Reader] Automatic backup failed', error));
-  } catch (error) {
-    if (error.name === 'AbortError') updateStatus('Fast search cancelled. Retrieved records have been kept.');
-    else updateStatus(`Fast search stopped: ${error.message}`);
-  } finally {
-    state.scanRunning = false;
-    state.scanController = null;
-    state.progress = { ...state.progress, stage: 'complete', message: 'Fast search complete', records: state.posts.items.length + state.comments.items.length };
-    render();
-  }
-}
-
-async function runFullRetrieval() {
-  if (state.scanRunning) return;
-  let author;
-  try { author = normalizeUsername($('username').value); }
-  catch (error) { updateStatus(error.message || 'Enter a valid Reddit username.'); return; }
-
-  const sameProfile = author.toLowerCase() === state.user.toLowerCase();
-  if (!sameProfile) {
-    state.posts = createStream();
-    state.comments = createStream();
-    state.profileMetadata = null;
-    state.runReport = null;
-    state.checkpoint = null;
-  }
-  state.user = author;
-  if (state.checkpoint?.complete) state.checkpoint = null;
-  state.renderLimit = RENDER_PAGE_SIZE;
-  state.scanRunning = true;
-  state.scanController = new AbortController();
-  state.progress = { stage: 'discover', message: 'Discovering profile', requests: 0, records: state.posts.items.length + state.comments.items.length };
-  updateStatus('');
-  $('profile').classList.remove('hidden');
-  $('toolbar').classList.remove('hidden');
-  history.replaceState(null, '', `#${encodeURIComponent(author)}`);
-
-  try {
-    if (!sameProfile || (!state.posts.items.length && !state.comments.items.length)) {
-      try {
-        const saved = await loadProfile(author);
-        if (saved?.profile) restoreSaved(saved);
-      } catch (error) {
-        state.storageAvailable = false;
-        state.storageWarning = error.message;
-      }
-    }
-    render();
-    state.runReport = await collectFullHistory({
-      author,
-      signal: state.scanController.signal,
-      checkpoint: state.checkpoint,
-      existingRecords: { posts: state.posts.items, comments: state.comments.items },
-      onProgress: (progress) => {
-        state.progress = { ...state.progress, ...progress };
+        const all = [...state.posts.items, ...state.comments.items];
+        const oldest = Math.min(...rows.map(dateOf).filter(Boolean));
+        updateStatus('');
+        updateProgress({ requests: state.progress.requests + 1, records: all.length, message: `${kind}s back to ${formatUtc(oldest)}` });
         render();
       },
-      onRecords: async (kind, rows) => {
-        const merged = mergeIntoStream(kind, rows);
-        await persistBatch(kind, merged.persisted);
-        state.progress.records = state.posts.items.length + state.comments.items.length;
-        render();
-      },
-      onCheckpoint: async (checkpoint) => {
-        state.checkpoint = checkpoint;
-        await persistBatch('post', []);
-      },
-    });
-    state.profileMetadata = state.runReport.metadata || null;
-    state.checkpoint = { ...state.checkpoint, complete: !!state.runReport.scanComplete };
-    await persistBatch('post', []);
+    })));
+    if (signal.aborted) {
+      updateStatus(`Cancelled. ${added.toLocaleString()} new records were kept.`);
+      return;
+    }
+    const failed = results.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
+    const complete = results.every((r) => r.value.complete);
+    const errors = results.flatMap((r) => r.value.errors);
     const total = state.posts.items.length + state.comments.items.length;
-    const unresolved = state.runReport.unresolvedWindows?.length || 0;
-    const pullpush = state.runReport.sources?.pullpush;
-    const pullpushNote = pullpush?.enabled === false ? ' PullPush was unavailable; Arctic Shift results were retained.' : '';
-    const errors = [
-      ...(state.runReport.sources?.['arctic-shift']?.errors || []),
-      ...(pullpush?.errors || []),
-    ];
-    const warning = errors.length ? ` First source warning: ${errors[0].slice(0, 240)}.` : '';
-    const completeness = state.runReport.scanComplete ? ' The source scan finished without unresolved time windows.' : ' The source scan is not fully resolved; see diagnostics.';
-    updateStatus(`Retrieved ${total.toLocaleString()} unique records.${completeness}${unresolved ? ` ${unresolved} dense time windows remain unresolved.` : ''}${warning}${pullpushNote}`);
+    state.runReport = {
+      mode: 'history', scanComplete: complete, requests: state.progress.requests, unresolvedWindows: [],
+      sources: Object.fromEntries(['arctic-shift', 'pullpush'].map((name) => [name, { errors: errors.filter((e) => e.startsWith(`${name}:`)) }])),
+      totals: { posts: state.posts.items.length, comments: state.comments.items.length, uniqueRecords: total },
+    };
+    await persistBatch('post', []);
+    if (total) await saveCurrentSnapshot('history');
+    const oldest = total ? ` Oldest: ${formatUtc(Math.min(...[...state.posts.items, ...state.comments.items].map(dateOf).filter(Boolean)))}.` : '';
+    updateStatus(`${added.toLocaleString()} new, ${total.toLocaleString()} saved.${oldest}${complete ? ' Reached the end of Arctic Shift.' : ' Arctic Shift stopped early, search again to retry.'}${errors.length ? ` Problems: ${[...new Set(errors)].join('; ')}` : ''}`);
+    await writeAutomaticBackup().catch((error) => console.warn('[Reddit Reader] Automatic backup failed', error));
   } catch (error) {
-    if (error.name === 'AbortError') updateStatus('Retrieval cancelled. Results already collected are kept and checkpointed.');
-    else updateStatus(`Retrieval stopped: ${error.message}`);
+    updateStatus(`Search stopped: ${error.message}`);
   } finally {
     state.scanRunning = false;
     state.scanController = null;
-    if (state.progress.stage !== 'complete') {
-      state.progress = { ...state.progress, stage: 'idle' };
-    }
-    await writeAutomaticBackup().catch((error) => console.warn('[Reddit Reader] Automatic backup failed', error));
+    state.progress = { ...state.progress, stage: 'complete' };
     render();
   }
 }
@@ -575,7 +396,7 @@ function exportRecords(format) {
 function exportDiagnostics() {
   const payload = {
     application: 'Reddit Reader',
-    version: '3.1.2',
+    version: '3.2.0',
     retrievalMode: state.runReport?.mode || 'unknown',
     exportedAt: new Date().toISOString(),
     username: state.user,
@@ -652,8 +473,26 @@ async function importBulkFile(file) {
       state.profileMetadata = backup.profile?.profileMetadata || state.profileMetadata;
       state.runReport = backup.profile?.runReport || state.runReport;
       state.checkpoint = backup.profile?.checkpoint || state.checkpoint;
+      if (backup.snapshots?.length) await saveSnapshots(backup.snapshots);
+    } else if (/\.(jsonl|ndjson)$/i.test(file.name)) {
+      const kind = /comment/i.test(file.name) ? 'comment' : 'post';
+      const text = await file.text();
+      const rows = parseJsonLines(text);
+      const inferredAuthor = rows.find((row) => row.author)?.author || state.user;
+      json = { username: inferredAuthor, source: 'external-jsonl-export', posts: kind === 'post' ? rows : [], comments: kind === 'comment' ? rows : [] };
+    } else if (/\.csv$/i.test(file.name)) {
+      const rows = parseCsvRows(await file.text()).map((row) => ({
+        ...row,
+        created_utc: Number(row.created_utc || row.created || 0) || row.created_utc || row.created,
+        score: Number(row.score || 0),
+      }));
+      const isComment = (row) => /comment/i.test(String(row.type || row.kind)) || row.link_id != null || row.parent_id != null || (row.body != null && row.body !== '' && !row.title);
+      const comments = rows.filter(isComment);
+      const posts = rows.filter((row) => !isComment(row)).map((row) => ({ ...row, selftext: row.selftext ?? row.body ?? '' }));
+      const inferredAuthor = rows.find((row) => row.author)?.author || state.user;
+      json = { username: inferredAuthor, source: 'external-csv-export', posts, comments };
     } else {
-      json = JSON.parse(await file.text());
+      json = normalizeExternalExport(JSON.parse(await file.text()));
     }
 
     if (json.verificationType || ['reddit-official-api', 'wayback-machine'].includes(json.source)) {
@@ -677,7 +516,8 @@ async function importBulkFile(file) {
     if (!posts.length && !comments.length && Array.isArray(json.records)) {
       for (const row of json.records) (row.type === 'comment' || row.kind === 'comment' ? comments : posts).push(row);
     }
-    const importSource = json.source === 'Hugging Face open-index/arctic Parquet mirror'
+    const importSource = ['external-jsonl-export', 'external-csv-export'].includes(json.source) ? 'external-export'
+      : json.source === 'Hugging Face open-index/arctic Parquet mirror'
       ? 'hf-open-index-arctic'
       : json.source === 'Arctic Shift monthly dumps' || json.source === 'Arctic Shift public archive'
         ? 'arctic-shift-dump'
@@ -703,8 +543,14 @@ async function importBulkFile(file) {
     const newPosts = state.posts.items.length - beforePosts;
     const newComments = state.comments.items.length - beforeComments;
     updateStatus(`Imported ${newPosts.toLocaleString()} new posts and ${newComments.toLocaleString()} new comments. Existing records and provenance were retained.`);
+    if (Array.isArray(json.snapshots) && json.snapshots.length) {
+      const validSnapshots = json.snapshots.filter((snapshot) => String(snapshot.username || '').toLowerCase() === state.user.toLowerCase());
+      await saveSnapshots(validSnapshots);
+    }
+    await saveCurrentSnapshot('import');
     await writeAutomaticBackup().catch((error) => console.warn('[Reddit Reader] Automatic backup failed', error));
     render();
+    await refreshLocalArchiveTools();
   } catch (error) {
     updateStatus(`Could not import archive or verification file: ${error.message}`);
   } finally {
@@ -723,11 +569,12 @@ async function buildCurrentBackupBytes() {
   try { saved = await loadProfile(state.user); } catch (_) { /* current in-memory copy remains available */ }
   const posts = state.posts.items.length ? state.posts.items : (saved?.posts || []).map((row) => ({ ...row, __kind: 'post' }));
   const comments = state.comments.items.length ? state.comments.items : (saved?.comments || []).map((row) => ({ ...row, __kind: 'comment' }));
+  const snapshots = await listSnapshots(state.user, 100);
+  const receipt = buildCollectionReceipt({ username: state.user, mode: state.runReport?.mode || 'local-archive', runReport: state.runReport, posts, comments, snapshot: snapshots[0] || null });
   return buildProfileBackupZip({
     username: state.user,
     profile: saved?.profile || { profileMetadata: state.profileMetadata, runReport: state.runReport, checkpoint: state.checkpoint },
-    posts,
-    comments,
+    posts, comments, snapshots, receipt,
     diagnostics: { exportedAt: new Date().toISOString(), runReport: state.runReport, sourceCatalog: SOURCE_CATALOG, storage: state.storageInfo },
   });
 }
@@ -789,14 +636,178 @@ async function configureBackupFolder() {
   }
 }
 
-// Events: there is only one retrieval mode: the complete multi-route run.
+
+function formatUtc(value) {
+  if (!value) return 'unknown';
+  try { return new Date(value * 1000).toISOString().slice(0, 10); }
+  catch { return 'unknown'; }
+}
+
+async function refreshLocalArchiveTools() {
+  const profiles = await listStoredProfiles();
+  state.localProfiles = profiles.sort((a, b) => String(a.username).localeCompare(String(b.username)));
+  const select = $('localProfileSelect');
+  if (select) {
+    const previous = select.value;
+    select.replaceChildren();
+    const placeholder = el('option', null, 'Select a saved profile');
+    placeholder.value = '';
+    select.append(placeholder);
+    for (const profile of state.localProfiles) {
+      const option = el('option', null, `${profile.username} · ${Number(profile.posts?.records || 0)} posts · ${Number(profile.comments?.records || 0)} comments`);
+      option.value = profile.username;
+      select.append(option);
+    }
+    if (state.user && state.localProfiles.some((profile) => profile.username === state.user)) select.value = state.user;
+    else if (previous && state.localProfiles.some((profile) => profile.username === previous)) select.value = previous;
+  }
+  if (state.user) state.snapshots = await listSnapshots(state.user, 50);
+  else state.snapshots = [];
+  render();
+}
+
+async function saveCurrentSnapshot(mode = state.runReport?.mode || 'manual') {
+  if (!state.user || (!state.posts.items.length && !state.comments.items.length)) return null;
+  try {
+    const snapshot = createProfileSnapshot({
+      username: state.user,
+      posts: state.posts.items,
+      comments: state.comments.items,
+      mode,
+      runReport: state.runReport,
+    });
+    await saveSnapshot(snapshot);
+    state.lastSnapshot = snapshot;
+    state.lastSnapshotDiff = null;
+    state.snapshots = await listSnapshots(state.user, 50);
+    await saveProfileState(state.user, {
+      posts: { records: state.posts.items.length },
+      comments: { records: state.comments.items.length },
+      profileMetadata: state.profileMetadata,
+      runReport: state.runReport,
+      checkpoint: state.checkpoint,
+      latestSnapshotId: snapshot.id,
+      engineVersion: 4,
+    });
+    await refreshLocalArchiveTools();
+    return snapshot;
+  } catch (error) {
+    updateStatus(`Records were saved, but the profile snapshot could not be saved: ${error.message}`);
+    return null;
+  }
+}
+
+function showArchiveToolOutput(text) {
+  const output = $('archiveToolsOutput');
+  if (output) output.textContent = text;
+}
+
+async function loadSelectedLocalArchive() {
+  const username = $('localProfileSelect')?.value;
+  if (!username) { showArchiveToolOutput('Select a saved profile first.'); return; }
+  try {
+    const saved = await loadProfile(username);
+    state.user = username;
+    state.posts = createStream();
+    state.comments = createStream();
+    state.profileMetadata = null;
+    state.runReport = null;
+    state.checkpoint = null;
+    state.lastSnapshotDiff = null;
+    restoreSaved(saved);
+    $('username').value = username;
+    $('profile').classList.remove('hidden');
+    $('toolbar').classList.remove('hidden');
+    history.replaceState(null, '', `#${encodeURIComponent(username)}`);
+    state.renderLimit = RENDER_PAGE_SIZE;
+    state.snapshots = await listSnapshots(username, 50);
+    showArchiveToolOutput(`Loaded local archive for u/${username}: ${state.posts.items.length.toLocaleString()} posts and ${state.comments.items.length.toLocaleString()} comments. No network request was made.`);
+    await refreshLocalArchiveTools();
+    render();
+  } catch (error) {
+    showArchiveToolOutput(`Could not load local archive: ${error.message}`);
+  }
+}
+
+function exportCollectionReceipt() {
+  if (!state.user) return;
+  const receipt = buildCollectionReceipt({
+    username: state.user,
+    mode: state.runReport?.mode || 'local-archive',
+    runReport: state.runReport,
+    posts: state.posts.items,
+    comments: state.comments.items,
+    snapshot: state.snapshots[0] || state.lastSnapshot,
+  });
+  downloadBlob(`reddit-reader-${state.user}-receipt.json`, 'application/json;charset=utf-8', JSON.stringify(receipt, null, 2));
+  showArchiveToolOutput(`Collection receipt exported. Outcome: ${receipt.outcome}. Records: ${receipt.counts.uniqueRecords}. Unresolved windows: ${receipt.unresolvedWindows.length}.`);
+}
+
+function compareLatestSnapshots() {
+  if (state.snapshots.length < 2) {
+    showArchiveToolOutput('At least two saved snapshots are required. Save a snapshot after another collection to compare changes.');
+    return;
+  }
+  const [latest, previous] = state.snapshots;
+  try {
+    const diff = compareSnapshots(previous, latest);
+    state.lastSnapshotDiff = diff;
+    $('exportSnapshotDiff').disabled = false;
+    const changedLines = diff.changed.slice(0, 20).map((entry) => `  ${entry.after.kind} ${entry.after.id}: ${entry.changedFields.join(', ') || 'content changed'}`);
+    const summary = [
+      `Snapshot comparison for u/${diff.username}`,
+      `Snapshot IDs: ${diff.earlierSnapshotId} -> ${diff.laterSnapshotId}`,
+      `Earlier: ${diff.earlierCreatedAt}`,
+      `Later:   ${diff.laterCreatedAt}`,
+      '',
+      `Newly observed: ${diff.counts.added}`,
+      `Changed content: ${diff.counts.changed}`,
+      `Unchanged: ${diff.counts.unchanged}`,
+      `No longer observed: ${diff.counts.noLongerObserved}`,
+      '',
+      'Changed records (first 20):',
+      ...(changedLines.length ? changedLines : ['  none']),
+      '',
+      diff.note,
+      '',
+      'This comparison measures what each collection observed. It does not prove deletion or a complete history.',
+    ].join('\n');
+    showArchiveToolOutput(summary);
+  } catch (error) {
+    showArchiveToolOutput(`Snapshot comparison failed: ${error.message}`);
+  }
+}
+
+function exportSnapshotDiff() {
+  if (!state.lastSnapshotDiff) { compareLatestSnapshots(); if (!state.lastSnapshotDiff) return; }
+  downloadBlob(`reddit-reader-${state.user}-snapshot-diff.json`, 'application/json;charset=utf-8', JSON.stringify(state.lastSnapshotDiff, null, 2));
+}
+
+function showArchiveSummary() {
+  const summary = summarizeArchive(state.posts.items, state.comments.items);
+  const lines = [
+    `Local archive: u/${state.user}`,
+    `Posts: ${summary.counts.posts}`,
+    `Comments: ${summary.counts.comments}`,
+    `Unique records (posts + comments): ${summary.counts.uniqueRecords}`,
+    `Date range: ${formatUtc(summary.dateRange.oldestUtc)} to ${formatUtc(summary.dateRange.newestUtc)}`,
+    `Subreddits represented: ${summary.subredditCount}`,
+    `Recorded content conflicts: ${summary.conflictCount}`,
+    '', 'Top subreddits:',
+    ...(summary.topSubreddits.length ? summary.topSubreddits.map((row) => `  r/${row.name}: ${row.count}`) : ['  none']),
+    '', 'Source record counts:',
+    ...(summary.sources.length ? summary.sources.map((row) => `  ${row.name}: ${row.count}`) : ['  no source metadata']),
+    '', 'Monthly activity:',
+    ...(summary.months.length ? summary.months.map((row) => `  ${row.month}: ${row.count}`) : ['  no dated records']),
+  ];
+  showArchiveToolOutput(lines.join('\n'));
+}
+
+// Events: Fast is the quick sample; Full runs multi-route historical retrieval.
 $('searchForm').addEventListener('submit', (event) => {
   event.preventDefault();
-  if (selectedRetrievalMode() === 'full') runFullRetrieval();
-  else runFastSearch();
+  runSearch();
 });
-$('modeFast').addEventListener('change', updateModeControls);
-$('modeFull').addEventListener('change', updateModeControls);
 $('cancelBtn').addEventListener('click', cancelRetrieval);
 $('exportJson').addEventListener('click', () => exportRecords('json'));
 $('exportCsv').addEventListener('click', () => exportRecords('csv'));
@@ -804,7 +815,14 @@ $('exportDiagnostics').addEventListener('click', exportDiagnostics);
 $('backupZip').addEventListener('click', () => exportBackupZip({ promptFolder: true }));
 $('setBackupFolder').addEventListener('click', configureBackupFolder);
 $('importBulk').addEventListener('click', () => $('bulkFile').click());
-$('bulkFile').addEventListener('change', (event) => importBulkFile(event.target.files?.[0]));
+$('bulkFile').addEventListener('change', async (event) => { const files = [...(event.target.files || [])]; for (const file of files) await importBulkFile(file); });
+$('loadLocalArchive').addEventListener('click', loadSelectedLocalArchive);
+$('saveSnapshot').addEventListener('click', async () => { const snapshot = await saveCurrentSnapshot('manual'); if (snapshot) showArchiveToolOutput(`Snapshot saved: ${snapshot.counts.uniqueRecords} records at ${snapshot.createdAt}.`); });
+$('compareSnapshots').addEventListener('click', compareLatestSnapshots);
+$('exportSnapshotDiff').addEventListener('click', exportSnapshotDiff);
+$('exportReceipt').addEventListener('click', exportCollectionReceipt);
+$('archiveSummary').addEventListener('click', showArchiveSummary);
+$('localProfileSelect').addEventListener('change', () => { if ($('localProfileSelect').value) $('username').value = $('localProfileSelect').value; });
 document.querySelectorAll('.tab[data-kind]').forEach((button) => {
   button.addEventListener('click', () => {
     document.querySelectorAll('.tab[data-kind]').forEach((tab) => {
@@ -822,9 +840,7 @@ $('sort').addEventListener('change', render);
 const initial = decodeURIComponent(location.hash.slice(1) || '');
 if (initial) {
   $('username').value = initial;
-  // Shared profile URLs use the default Fast mode unless Full is selected.
-  if (selectedRetrievalMode() === 'full') runFullRetrieval();
-  else runFastSearch();
+  runSearch();
 }
 
 const THEME_KEY = 'reddit-reader-theme';
@@ -856,5 +872,6 @@ $('themeToggle').addEventListener('click', () => {
 
 requestPersistentStorage().then((info) => { state.storageInfo = info; }).catch((error) => { state.storageInfo = { error: error.message }; });
 getSetting('backupDirectory').then((handle) => { state.backupFolderReady = !!handle; }).catch(() => {});
+refreshLocalArchiveTools().catch(() => {});
 render();
-export { state, runFullRetrieval, mergedView, createCard, fetchFastWithFallback, mergeIntoStream };
+export { state, runSearch, mergedView, createCard, mergeIntoStream };

@@ -1,7 +1,7 @@
 /** IndexedDB persistence for resumable profile scans. */
 
 const DB_NAME = 'reddit-reader-v3';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 let dbPromise;
 
 function openDb() {
@@ -17,6 +17,11 @@ function openDb() {
         store.createIndex('byProfile', 'username', { unique: false });
       }
       if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings', { keyPath: 'key' });
+      if (!db.objectStoreNames.contains('snapshots')) {
+        const snapshots = db.createObjectStore('snapshots', { keyPath: 'id' });
+        snapshots.createIndex('byUsername', 'username', { unique: false });
+        snapshots.createIndex('byUsernameCreated', ['username', 'createdAt'], { unique: false });
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error('Could not open local archive storage.'));
@@ -141,5 +146,47 @@ export async function listStoredProfiles() {
     const request = tx.objectStore('profiles').getAll();
     tx.oncomplete = () => resolve(request.result || []);
     tx.onerror = () => reject(tx.error || new Error('Could not list local profiles.'));
+  });
+}
+
+
+export async function saveSnapshot(snapshot) {
+  if (!snapshot?.id || !snapshot?.username) throw new Error('Snapshot ID and username are required.');
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('snapshots', 'readwrite');
+    tx.objectStore('snapshots').put(snapshot);
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error || new Error('Could not save profile snapshot.'));
+    tx.onabort = () => reject(tx.error || new Error('Snapshot save was aborted.'));
+  });
+}
+
+export async function listSnapshots(username, limit = 50) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('snapshots', 'readonly');
+    const request = tx.objectStore('snapshots').index('byUsernameCreated').getAll(
+      IDBKeyRange.bound([username, ''], [username, '\uffff'])
+    );
+    tx.oncomplete = () => {
+      const rows = request.result || [];
+      rows.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      resolve(rows.slice(0, Math.max(1, Number(limit) || 50)));
+    };
+    tx.onerror = () => reject(tx.error || new Error('Could not list profile snapshots.'));
+  });
+}
+
+export async function saveSnapshots(snapshots = []) {
+  if (!snapshots.length) return true;
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('snapshots', 'readwrite');
+    const store = tx.objectStore('snapshots');
+    for (const snapshot of snapshots) if (snapshot?.id && snapshot?.username) store.put(snapshot);
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error || new Error('Could not import snapshots.'));
+    tx.onabort = () => reject(tx.error || new Error('Snapshot import was aborted.'));
   });
 }

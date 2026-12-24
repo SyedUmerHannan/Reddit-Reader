@@ -732,7 +732,8 @@ export async function collectFullHistory({
   const searchErrors = report.sources['arctic-shift'].errors.filter((entry) => /descending|ascending|subreddit discovery/i.test(entry));
   report.scanComplete = searchErrors.length === 0
     && report.unresolvedWindows.length === 0
-    && (arcticKindsAvailable.post || arcticKindsAvailable.comment)
+    && arcticKindsAvailable.post
+    && arcticKindsAvailable.comment
     && (!pullpushDisabled || report.sources.pullpush.requests === 0);
   report.checkpoint = {
     fingerprint: checkpointFingerprint,

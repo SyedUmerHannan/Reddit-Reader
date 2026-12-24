@@ -1,4 +1,5 @@
 import { createStoredZip, readStoredZip } from './zip.js';
+import { buildOfflineViewerHtml } from './offline-viewer.js';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -12,7 +13,7 @@ async function sha256Hex(bytes) {
   return [...new Uint8Array(digest)].map((x) => x.toString(16).padStart(2, '0')).join('');
 }
 
-export async function buildProfileBackupZip({ username, profile = null, posts = [], comments = [], diagnostics = null, createdAt = new Date().toISOString() }) {
+export async function buildProfileBackupZip({ username, profile = null, posts = [], comments = [], diagnostics = null, receipt = null, snapshots = [], createdAt = new Date().toISOString() }) {
   if (!username) throw new Error('A username is required to create a backup.');
   const postText = jsonLines(posts);
   const commentText = jsonLines(comments);
@@ -21,12 +22,16 @@ export async function buildProfileBackupZip({ username, profile = null, posts = 
     { name: 'posts.jsonl', data: encoder.encode(postText) },
     { name: 'comments.jsonl', data: encoder.encode(commentText) },
     { name: 'diagnostics.json', data: jsonBytes(diagnostics || {}) },
+    { name: 'receipt.json', data: jsonBytes(receipt || {}) },
+    { name: 'snapshots.json', data: jsonBytes(snapshots || []) },
+    { name: 'offline.html', data: encoder.encode(buildOfflineViewerHtml(username)) },
     { name: 'README.txt', data: encoder.encode([
       'Reddit Reader local archive backup',
       `Username: ${username}`,
       `Created: ${createdAt}`,
       'This archive contains records stored by this Reddit Reader browser profile.',
       'Records retain per-source provenance metadata where available.',
+      'Open offline.html after extracting the ZIP, then select posts.jsonl and comments.jsonl to browse without a network connection.',
       'The ZIP uses the uncompressed STORE method so the built-in browser restore can validate it without third-party libraries.',
       'This backup is a local research copy, not a guarantee of complete Reddit history.',
       '',
@@ -45,6 +50,9 @@ export async function buildProfileBackupZip({ username, profile = null, posts = 
     createdAt,
     counts: { posts: posts.length, comments: comments.length, uniqueRecords: posts.length + comments.length },
     recordFiles: ['posts.jsonl', 'comments.jsonl'],
+    auxiliaryFiles: ['receipt.json', 'snapshots.json', 'diagnostics.json', 'offline.html'],
+    snapshotCount: snapshots.length,
+    receiptOutcome: receipt?.outcome || 'not-recorded',
     sourceLineages: {
       'arctic-shift': 'pushshift-derived archive family',
       pullpush: 'pushshift-derived archive family; overlapping lineage with Arctic Shift',
@@ -52,6 +60,7 @@ export async function buildProfileBackupZip({ username, profile = null, posts = 
       'arctic-shift-dump': 'Arctic Shift/Pushshift data; same archive lineage',
       'reddit-official-api': 'Reddit primary source; separate access path, subject to approval and data policies',
       'wayback-machine': 'Internet Archive web snapshots',
+      'external-export': 'User-supplied export; original upstream lineage may be unknown',
     },
   }) });
   return createStoredZip(files);
@@ -101,6 +110,8 @@ export async function parseReaderBackupZip(file) {
     manifest,
     profile: profileBytes ? JSON.parse(decoder.decode(profileBytes)) : {},
     diagnostics: diagnosticsBytes ? JSON.parse(decoder.decode(diagnosticsBytes)) : {},
+    receipt: entries.get('receipt.json') ? JSON.parse(decoder.decode(entries.get('receipt.json'))) : {},
+    snapshots: entries.get('snapshots.json') ? JSON.parse(decoder.decode(entries.get('snapshots.json'))) : [],
     posts: parseJsonLines(entries.get('posts.jsonl') || new Uint8Array()),
     comments: parseJsonLines(entries.get('comments.jsonl') || new Uint8Array()),
   };

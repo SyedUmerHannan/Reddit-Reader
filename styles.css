@@ -73,3 +73,12 @@ main{padding:28px 0 48px}
   .filters{width:100%}.filters input{max-width:none;flex:1 1 100%}.filters select{max-width:none;flex:1}
   .tabs{width:100%}.tab{flex:1;text-align:center}.export-btn{flex:1}
 }
+
+/* Plain, compact local archive controls. */
+.archive-tools{margin:14px 0 8px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:9px 0;color:var(--muted);font-size:13px}
+.archive-tools summary{cursor:pointer;color:var(--text);font-weight:550}
+.archive-actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding:10px 0 4px}
+.archive-actions select{background:var(--input-bg);border:1px solid var(--line);color:var(--text);padding:8px 10px;border-radius:2px;font:13px system-ui,sans-serif;min-width:190px;max-width:100%}
+.archive-actions .btn{font-size:12px}
+.archive-output{margin:8px 0 2px;padding:10px;border:1px solid var(--line);background:var(--input-bg);color:var(--body-text);white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;max-height:360px;overflow:auto}
+.archive-output:empty{display:none}

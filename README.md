@@ -1,10 +1,32 @@
-# Reddit Reader 3.1.2
+# Reddit Reader 3.2.0
 
-## 3.1.2 hotfix
-
-Fixed a runtime naming mismatch in the automatic-backup path. Fast search, Full retrieval, archive import, manual backup export, and backup-folder setup now call the same declared `writeAutomaticBackup` function. When no backup folder is configured or permission is not granted, the automatic write safely skips without stopping retrieval. Added an application-wiring regression test for this function.
+**Now one search:** enter a username and press Search. It pages back through both Arctic Shift and PullPush and merges the results. Use Import / restore to load a backup. The Fast/Full descriptions below are out of date.
 
 A minimalist Reddit archive reader with two retrieval modes: **Fast** (selected by default) and **Full**. The app keeps records locally, tracks source provenance, supports supplementary archive routes, and can create restorable profile backups.
+
+## Practical local archive tools (3.2.0)
+
+The collapsed **Local archive** section adds a small set of working tools without changing the two retrieval modes:
+
+- **Load local archive:** list profiles already saved in this browser's IndexedDB and reopen one without contacting an online provider.
+- **Save snapshot:** create a dated, lightweight snapshot containing record IDs, timestamps and field fingerprints. Snapshots do not duplicate the full record text.
+- **Compare snapshots:** compare the two most recent snapshots for newly observed records, changed fields, unchanged records and records no longer observed. A record missing from a later snapshot is not automatically classified as deleted.
+- **Summary:** show record totals, date range, subreddit counts, source counts, monthly activity and content-conflict totals.
+- **Export receipt:** write a JSON collection receipt with source outcomes, errors, unresolved windows, totals and limitations.
+
+Successful Fast and Full runs save a snapshot when records were obtained; imports also create a snapshot. Full runs are snapshotted even when they mostly re-confirm already stored records. Failed Fast runs do not create a misleading new snapshot.
+
+### Backup ZIP contents
+
+Backups now include `receipt.json`, `snapshots.json` and `offline.html` in addition to the record JSONL, diagnostics and checksums. To use the offline reader, extract the ZIP, open `offline.html`, then select `posts.jsonl` and `comments.jsonl`. The reader uses no network requests.
+
+### External imports
+
+The import action accepts Reddit Reader backup ZIPs, JSON, JSONL/NDJSON and CSV files. JSON imports recognize common `posts`, `submissions`, `submitted`, `comments`, `userComments`, `records` and nested `data.posts` / `data.comments` shapes. CSV imports expect a header row with a `type` or `kind` column to distinguish posts from comments; common fields such as `id`, `author`, `subreddit`, `title`, `body`, `created_utc`, `score`, `permalink` and `url` are retained. Importing data never proves its original source; imported records are labelled as user-provided exports unless they already carry provenance.
+
+### Scope and platform policy
+
+No automatic browser extension that scrapes Reddit pages is included. Reddit's current [Responsible Builder Policy](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy) requires explicit approval before accessing Reddit data through its services and prohibits unauthorized scraping. Use authorized exports or approved research/API access; do not treat a browser session as permission to bypass platform controls. Reddit for Researchers access is the appropriate official route for academic research.
 
 ## What the two modes do
 
@@ -41,7 +63,7 @@ For durable backups:
 
 The folder backup uses the browser File System Access API. It does not authenticate to Google Drive or upload through a Google API; synchronization is performed by the desktop sync client. For browsers without directory access, download Backup ZIP manually.
 
-Backup ZIPs contain `manifest.json`, `profile.json`, `posts.jsonl`, `comments.jsonl`, `diagnostics.json`, and checksums. The app verifies ZIP entry CRCs and SHA-256 checksums when supported. It can restore its own STORE-method backups and standard DEFLATE ZIPs from the Python extractors. Keep an additional copy outside the browser profile.
+Backup ZIPs contain `manifest.json`, `profile.json`, `posts.jsonl`, `comments.jsonl`, `diagnostics.json`, `receipt.json`, `snapshots.json`, `offline.html`, and checksums. The app verifies ZIP entry CRCs and SHA-256 checksums when supported. It can restore its own STORE-method backups and standard DEFLATE ZIPs from the Python extractors. Keep an additional copy outside the browser profile.
 
 ## Automatic fallback behaviour
 
@@ -174,7 +196,7 @@ The script queries `/api/info` for known IDs and records only `present-now`, `pr
 - **JSON / CSV** export the current filtered/sorted view.
 - **Diagnostics JSON** includes source health, source lineage, provider index estimates, year aggregates, checkpoints, storage estimate and unresolved windows.
 - **Backup ZIP** exports all currently loaded records for the profile, with provenance and checksums.
-- **Import bulk results** accepts JSON or Reddit Reader backup ZIPs, including Arctic Shift dump output and Hugging Face Parquet output.
+- **Import bulk results** accepts JSON, JSONL/NDJSON, CSV, or Reddit Reader backup ZIPs, including compatible exports from other Reddit collectors, Arctic Shift dump output and Hugging Face Parquet output. JSONL files are classified by filename (`comments` versus posts); CSV uses `type`/`kind` and common Reddit ID fields where available.
 - **Verification JSON** from the Wayback or approved Reddit API script adds verification metadata to matching locally stored IDs.
 
 ## Important limitations
@@ -214,6 +236,9 @@ Reddit-Reader/
 ├── backup.js
 ├── zip.js
 ├── source-catalog.js
+├── archive-history.js
+├── importers.js
+├── offline-viewer.js
 ├── bulk_extract_colab.ipynb
 ├── hf_parquet_extract_colab.ipynb
 ├── tools/

@@ -184,7 +184,13 @@ function filterAndSort(list, opts = {}) {
   if (kind === 'post') a = a.filter((x) => x.__kind === 'post');
   else if (kind === 'comment') a = a.filter((x) => x.__kind === 'comment');
   const q = (opts.filter || '').trim().toLowerCase();
-  if (q) a = a.filter((x) => [x.title, x.selftext, x.body, x.subreddit, x.author].some((v) => String(v || '').toLowerCase().includes(q)));
+  if (q) {
+    const words = q.split(/\s+/);
+    a = a.filter((x) => {
+      const text = [x.title, x.selftext, x.body, x.subreddit, x.author, x.url].join(' ').toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+  }
   const sort = opts.sort || 'newest';
   a.sort((x, y) => sort === 'oldest' ? dateOf(x) - dateOf(y) : sort === 'score' ? Number(y.score || 0) - Number(x.score || 0) : dateOf(y) - dateOf(x));
   return a;

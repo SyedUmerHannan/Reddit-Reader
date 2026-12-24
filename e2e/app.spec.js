@@ -31,7 +31,7 @@ async function run(page, username = 'testuser', mode = 'fast') {
   await expect(page.locator('#status')).toContainText(mode === 'full' ? 'Retrieved' : 'Fast search retrieved', { timeout: 15000 });
 }
 
-test.describe('Reddit Reader 3.1.2 browser workflow', () => {
+test.describe('Reddit Reader 3.2.0 browser workflow', () => {
   test('shows exactly two retrieval modes, defaults to Fast and removes explanatory copy', async ({ page }) => {
     await installApiMock(page, standardHandlers());
     await page.goto('/');
@@ -104,5 +104,41 @@ test.describe('Reddit Reader 3.1.2 browser workflow', () => {
     await page.fill('#username', 'testuser');
     await page.click('#runBtn');
     await expect(page.locator('#status')).toContainText(/invalid test query|Request failed/);
+  });
+});
+
+test.describe('local archive tools', () => {
+  test('saves and compares snapshots, loads the local profile without network traffic', async ({ page }) => {
+    const mock = await installApiMock(page, standardHandlers());
+    await page.goto('/');
+    await run(page, 'testuser', 'fast');
+
+    await page.locator('#archiveTools').locator('summary').click();
+    await expect(page.locator('#localProfileSelect')).toContainText('testuser');
+    await expect(page.locator('#compareSnapshots')).toBeDisabled();
+
+    await page.click('#saveSnapshot');
+    await expect(page.locator('#compareSnapshots')).toBeEnabled();
+    await page.click('#compareSnapshots');
+    await expect(page.locator('#archiveToolsOutput')).toContainText('Snapshot comparison for u/testuser');
+    await expect(page.locator('#archiveToolsOutput')).toContainText('No longer observed');
+
+    const beforePosts = mock.requests('posts').length;
+    const beforeComments = mock.requests('comments').length;
+    await page.click('#loadLocalArchive');
+    await expect(page.locator('#archiveToolsOutput')).toContainText('Loaded local archive');
+    expect(mock.requests('posts')).toHaveLength(beforePosts);
+    expect(mock.requests('comments')).toHaveLength(beforeComments);
+  });
+
+  test('imports a JSONL post export and creates a local archive', async ({ page }) => {
+    await page.goto('/');
+    await page.locator('#bulkFile').setInputFiles({
+      name: 'posts.jsonl',
+      mimeType: 'application/x-ndjson',
+      buffer: Buffer.from(JSON.stringify({ id: 'external1', author: 'importuser', title: 'Imported post', subreddit: 'test', created_utc: 1700000000 }) + '\n'),
+    });
+    await expect(page.locator('#status')).toContainText('Imported 1 new posts');
+    await expect(page.locator('.item h3')).toHaveText('Imported post');
   });
 });

@@ -30,6 +30,12 @@ export const SOURCE_CATALOG = Object.freeze({
     independentFamily: true,
     kind: 'official-api-verification',
   },
+  'external-export': {
+    label: 'Imported external export',
+    family: 'user-supplied-export',
+    independentFamily: null,
+    kind: 'user-provided-file',
+  },
   'wayback-machine': {
     label: 'Internet Archive Wayback Machine',
     family: 'web-capture',

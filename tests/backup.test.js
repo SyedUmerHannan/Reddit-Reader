@@ -78,9 +78,36 @@ describe('local archive backup', () => {
     assert.equal(restored.posts[0].id, 'p1');
   });
 
+  it('includes a collection receipt, snapshots and a usable offline reader', async () => {
+    const bytes = await buildProfileBackupZip({
+      username: 'snapshot_user',
+      posts: [{ id: 'p1', title: 'A post' }],
+      comments: [],
+      receipt: { outcome: 'bounded-sample', counts: { uniqueRecords: 1 } },
+      snapshots: [{ id: 'snap-1', username: 'snapshot_user', refs: [] }],
+    });
+    const entries = await readStoredZip(bytes);
+    assert.ok(entries.has('offline.html'));
+    assert.match(new TextDecoder().decode(entries.get('offline.html')), /posts\.jsonl/);
+    const restored = await parseReaderBackupZip(new Blob([bytes]));
+    assert.equal(restored.receipt.outcome, 'bounded-sample');
+    assert.equal(restored.snapshots.length, 1);
+  });
+
   it('reads ZIP entries written with the no-compression STORE method', async () => {
     const zip = createStoredZip([{ name: 'note.txt', data: 'recovery ok' }]);
     const entries = await readStoredZip(zip);
     assert.equal(new TextDecoder().decode(entries.get('note.txt')), 'recovery ok');
+  });
+});
+
+describe('offline reader safety', () => {
+  it('embeds profile names as escaped JavaScript values and uses DOM text nodes', async () => {
+    const { buildOfflineViewerHtml } = await import('../offline-viewer.js');
+    const html = buildOfflineViewerHtml('</script><img src=x>');
+    assert.ok(!html.includes('const username="</script>'));
+    assert.match(html, /textContent/);
+    assert.doesNotMatch(html, /<script[^>]+src=/i);
+    assert.match(html, /No network connection is used/);
   });
 });

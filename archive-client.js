@@ -204,7 +204,7 @@ export async function fetchArcticPage({ kind, author, after = null, before = nul
   return rowsFromResponse(json);
 }
 
-export async function fetchPullPushPage({ kind, author, after = null, before = null, sort = 'desc', subreddit = null, excludeIds = [], signal, fetchImpl }) {
+export async function fetchPullPushPage({ kind, author, after = null, before = null, sort = 'desc', subreddit = null, excludeIds = [], signal, fetchImpl, maxRetries = 1, onRetry }) {
   // PullPush's documented legacy routes are /topic for submissions and /comment for comments.
   // exclude_ids allows a caller to advance across multiple records sharing the same
   // inclusive timestamp boundary without skipping the remaining IDs at that second.
@@ -216,7 +216,7 @@ export async function fetchPullPushPage({ kind, author, after = null, before = n
   const excluded = [...new Set((Array.isArray(excludeIds) ? excludeIds : String(excludeIds || '').split(',')).map((id) => String(id).trim()).filter(Boolean))];
   if (excluded.length) params.set('exclude_ids', excluded.join(','));
   const json = await requestJson(`${PULLPUSH_API}${endpoint}?${params}`, {
-    signal, fetchImpl, maxRetries: 1, timeoutMs: 30000,
+    signal, fetchImpl, maxRetries, onRetry, timeoutMs: 30000,
   });
   return rowsFromResponse(json);
 }

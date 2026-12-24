@@ -28,17 +28,12 @@
     <main>
       <form id="searchForm" class="search">
         <input id="username" autocomplete="off" spellcheck="false" aria-label="Reddit username or profile URL" placeholder="Reddit username or profile URL" required>
-        <button class="btn" id="runBtn" type="submit">Run fast search</button>
+        <button class="btn" id="runBtn" type="submit">Search</button>
       </form>
-      <div class="retrieval-modes" role="radiogroup" aria-label="Retrieval mode">
-        <label class="mode-option selected" for="modeFast">
-          <input id="modeFast" type="radio" name="retrievalMode" value="fast" checked>
-          <span>Fast</span>
-        </label>
-        <label class="mode-option" for="modeFull">
-          <input id="modeFull" type="radio" name="retrievalMode" value="full">
-          <span>Full</span>
-        </label>
+
+      <div>
+          <button type="button" class="btn secondary export-btn" id="importBulk">Import / restore</button>
+          <input id="bulkFile" type="file" multiple accept=".json,.jsonl,.ndjson,.csv,.zip,application/json,text/csv,application/zip" hidden>
       </div>
 
       <div id="status" class="status" role="status" aria-live="polite"></div>
@@ -66,13 +61,29 @@
           </select>
           <button type="button" class="btn secondary export-btn" id="exportJson" disabled>Export JSON</button>
           <button type="button" class="btn secondary export-btn" id="exportCsv" disabled>Export CSV</button>
-          <button type="button" class="btn secondary export-btn" id="exportDiagnostics" disabled>Diagnostics</button>
           <button type="button" class="btn secondary export-btn" id="backupZip" disabled>Backup ZIP</button>
           <button type="button" class="btn secondary export-btn" id="setBackupFolder">Set backup folder</button>
-          <button type="button" class="btn secondary export-btn" id="importBulk" disabled>Import bulk results</button>
-          <input id="bulkFile" type="file" accept=".json,.zip,application/json,application/zip" hidden>
         </div>
       </section>
+
+      <details id="archiveTools" class="archive-tools">
+        <summary>Local archive</summary>
+        <div class="archive-actions">
+          <select id="localProfileSelect" aria-label="Saved profile">
+            <option value="">Select a saved profile</option>
+          </select>
+          <button type="button" class="btn secondary" id="loadLocalArchive">Load local archive</button>
+        </div>
+        <details><summary>Advanced</summary><div class="archive-actions">
+          <button type="button" class="btn secondary export-btn" id="exportDiagnostics" disabled>Diagnostics</button>
+          <button type="button" class="btn secondary" id="archiveSummary" disabled>Summary</button>
+          <button type="button" class="btn secondary" id="saveSnapshot" disabled>Save snapshot</button>
+          <button type="button" class="btn secondary" id="compareSnapshots" disabled>Compare snapshots</button>
+          <button type="button" class="btn secondary" id="exportSnapshotDiff" disabled>Export comparison</button>
+          <button type="button" class="btn secondary" id="exportReceipt" disabled>Export receipt</button>
+        </div></details>
+        <pre id="archiveToolsOutput" class="archive-output" aria-live="polite"></pre>
+      </details>
 
       <section id="results" class="results"></section>
       <button id="cancelBtn" class="btn secondary cancel-btn hidden" type="button">Cancel retrieval</button>
